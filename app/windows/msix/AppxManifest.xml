@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LanPulse MSIX 清单：赋予 Package Identity 后同时点亮
+  - Windows 系统共享目标（Share Target）
+  - Win11 现代右键菜单（IExplorerCommand COM 扩展）
+  打包：flutter build windows 后，用 msix 工具或 makeappx 打包本清单。
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  IgnorableNamespaces="uap uap3 desktop4 desktop5 com">
+  <Identity Name="LanPulse.Desktop" Publisher="CN=LanPulse Dev" Version="0.2.0.0" />
+  <Properties>
+    <DisplayName>LanPulse</DisplayName>
+    <PublisherDisplayName>LanPulse</PublisherDisplayName>
+    <Logo>Assets\\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="LanPulse" Executable="lanpulse.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="LanPulse" Description="局域网文件传输"
+        BackgroundColor="transparent" Square150x150Logo="Assets\\Square150x150Logo.png"
+        Square44x44Logo="Assets\\Square44x44Logo.png" />
+      <Extensions>
+        <uap:Extension Category="windows.shareTarget">
+          <uap:ShareTarget Description="通过 LanPulse 发送到其他设备">
+            <uap:SupportedFileTypes>
+              <uap:SupportsAnyFileType />
+            </uap:SupportedFileTypes>
+            <uap:DataFormat>StorageItems</uap:DataFormat>
+          </uap:ShareTarget>
+        </uap:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="LanPulseSend" Clsid="6f1c2a70-9d31-4c22-9a8e-517b2f104401" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="LanPulse Shell Extension">
+              <com:Class Id="6f1c2a70-9d31-4c22-9a8e-517b2f104401"
+                Path="LanPulseShellExt.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

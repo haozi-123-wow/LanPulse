@@ -39,15 +39,23 @@ fn unique(tag: &str) -> String {
 }
 
 async fn make_core(name: &str, device_id: &str) -> (std::sync::Arc<Core>, tempfile::TempDir) {
+    let seed = crypto::generate_signing_key().to_bytes();
+    make_core_with_seed(name, device_id, &seed).await
+}
+
+async fn make_core_with_seed(
+    name: &str,
+    device_id: &str,
+    seed: &[u8; 32],
+) -> (std::sync::Arc<Core>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("创建临时数据目录");
-    let key = crypto::generate_signing_key();
     let config = CoreInitConfig {
         data_dir: dir.path().to_string_lossy().to_string(),
         server_url: server_url(),
         device_id: device_id.to_string(),
         name: name.to_string(),
         platform: "linux".to_string(),
-        private_key: key.to_bytes().to_vec(),
+        private_key: seed.to_vec(),
     };
     let core = std::sync::Arc::new(Core::init(config).await.expect("初始化核心"));
     (core, dir)
@@ -226,4 +234,131 @@ async fn phase1_end_to_end_flow() {
 
     a.disconnect_ws().await.expect("断开 A");
     c.disconnect_ws().await.expect("断开 C");
+}
+
+/// P0 回归：客户端 30s 心跳必须保证空闲超过服务端 90s 入站超时后连接仍可用。
+///
+/// 运行约 95 秒；默认 ignore，需服务端已启动。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "耗时约 95 秒，需要真实服务端：cargo test --test integration_server -- --ignored"]
+async fn heartbeat_survives_server_idle_timeout() {
+    let (a, _dir_a) = make_core("心跳-A", &unique("hb-a")).await;
+    let (b, _dir_b) = make_core("心跳-B", &unique("hb-b")).await;
+    let b_id = register(&b, "心跳-B").await.device_id;
+    register(&a, "心跳-A").await;
+
+    let mut events = a.subscribe();
+    a.connect_ws().await.expect("连接 A");
+    wait_for(&mut events, "A Connected", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Connected))
+    })
+    .await;
+
+    // 服务端在 90s 无入站帧时踢人；客户端心跳应在期间多次刷新 lastSeenAt。
+    tokio::time::sleep(Duration::from_secs(95)).await;
+
+    // 用业务信令证明 WSS 仍可用（B 未连接，应收到 PEER_OFFLINE）。
+    let id = a
+        .send_envelope(
+            &b_id,
+            "probe.heartbeat",
+            serde_json::json!({ "alive": true }),
+            5_000,
+        )
+        .await
+        .expect("心跳后 WSS 应仍可发送");
+    assert!(!id.is_empty());
+    wait_for(&mut events, "delivery_error", |e| {
+        matches!(
+            e,
+            CoreEvent::DeliveryFailed { ref_id, reason }
+                if ref_id == &id && reason == "PEER_OFFLINE"
+        )
+    })
+    .await;
+
+    assert_eq!(a.identity_info().await.status, "active");
+    a.disconnect_ws().await.expect("断开 A");
+}
+
+/// P1 回归：后上线设备的 auth_ok 中带初始在线集合，必须转成 PresenceChanged，
+/// 否则已在线的对端会显示为离线。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "需要先启动真实服务端：cargo test --test integration_server -- --ignored"]
+async fn auth_ok_reports_initially_online_peers() {
+    let (a, _dir_a) = make_core("在线-A", &unique("pres-a")).await;
+    let (b, _dir_b) = make_core("在线-B", &unique("pres-b")).await;
+    let a_id = register(&a, "在线-A").await.device_id;
+    register(&b, "在线-B").await;
+
+    let mut a_events = a.subscribe();
+    a.connect_ws().await.expect("连接 A");
+    wait_for(&mut a_events, "A Connected", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Connected))
+    })
+    .await;
+
+    // A 已在线时 B 才上线：B 的 auth_ok 必须包含 A。
+    let mut b_events = b.subscribe();
+    b.connect_ws().await.expect("连接 B");
+    wait_for(&mut b_events, "B 收到 A 在线", |e| {
+        matches!(
+            e,
+            CoreEvent::PresenceChanged { device_id, online: true } if device_id == &a_id
+        )
+    })
+    .await;
+
+    a.disconnect_ws().await.expect("断开 A");
+    b.disconnect_ws().await.expect("断开 B");
+}
+
+/// P1 回归：设备被吊销后，即使本地状态丢失（模拟重装/换数据目录），
+/// 重连时服务端的 auth_error(DEVICE_REVOKED) 也必须落盘吊销状态并发出 Revoked，
+/// 而不是当成普通鉴权失败。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "需要先启动真实服务端：cargo test --test integration_server -- --ignored"]
+async fn revoked_reconnect_is_detected_from_server() {
+    let (a, _dir_a) = make_core("吊销-A", &unique("rev-a")).await;
+    let seed = crypto::generate_signing_key().to_bytes();
+    let b_id = unique("rev-b");
+    let (b, _dir_b) = make_core_with_seed("吊销-B", &b_id, &seed).await;
+
+    register(&a, "吊销-A").await;
+    register(&b, "吊销-B").await;
+    let mut a_events = a.subscribe();
+    a.connect_ws().await.expect("连接 A");
+    wait_for(&mut a_events, "A Connected", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Connected))
+    })
+    .await;
+
+    let mut b_events = b.subscribe();
+    b.connect_ws().await.expect("连接 B");
+    wait_for(&mut b_events, "B Connected", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Connected))
+    })
+    .await;
+
+    a.revoke_device(&b_id).await.expect("A 吊销 B");
+    wait_for(&mut b_events, "B Revoked", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Revoked))
+    })
+    .await;
+
+    // 同一私钥 + 设备 ID 在全新数据目录重启（本地吊销标记丢失）。
+    let (b2, _dir_b2) = make_core_with_seed("吊销-B", &b_id, &seed).await;
+    let mut b2_events = b2.subscribe();
+    b2.connect_ws().await.expect("B2 发起重连");
+    wait_for(&mut b2_events, "B2 Revoked", |e| {
+        matches!(e, CoreEvent::WsStateChanged(WsState::Revoked))
+    })
+    .await;
+    assert_eq!(b2.identity_info().await.status, "revoked");
+    match b2.connect_ws().await {
+        Err(CoreError::Revoked) => {}
+        other => panic!("本地已标记吊销后应拒绝重连，实际：{other:?}"),
+    }
+
+    a.disconnect_ws().await.expect("断开 A");
 }

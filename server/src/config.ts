@@ -22,6 +22,32 @@ export interface AuthConfig {
   wsHeartbeatTimeoutMs: number;
 }
 
+export interface CosConfig {
+  /** 'cos' 使用腾讯云 SDK；'mock' 使用内存对象存储（本地/测试） */
+  provider: 'cos' | 'mock';
+  secretId: string;
+  secretKey: string;
+  bucket: string;
+  region: string;
+  /** 开启 COS SSE-COS（AES256） */
+  sseAes256: boolean;
+  /** mock 模式下预签名 URL 的基地址（测试在 listen 后注入） */
+  mockBaseUrl: string;
+}
+
+export interface TransferConfig {
+  /** 单文件大小上限（字节） */
+  maxFileSize: number;
+  /** 单传 / 分片阈值（字节） */
+  multipartThreshold: number;
+  /** 分片大小（字节） */
+  chunkSize: number;
+  /** 预签名 URL 有效期（秒） */
+  signExpiresSec: number;
+  /** 任务记录保留时长（毫秒） */
+  taskTtlMs: number;
+}
+
 export interface AppConfig {
   host: string;
   port: number;
@@ -30,6 +56,8 @@ export interface AppConfig {
   defaultGroupId: string;
   mysql: MysqlConfig;
   auth: AuthConfig;
+  cos: CosConfig;
+  transfer: TransferConfig;
 }
 
 function intEnv(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
@@ -70,6 +98,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       database: env.MYSQL_DATABASE?.trim() || 'lanpulse',
       poolLimit: intEnv(env, 'MYSQL_POOL_LIMIT', 10),
     },
+    cos: {
+      provider: resolveCosProvider(env),
+      secretId: env.COS_SECRET_ID?.trim() ?? '',
+      secretKey: env.COS_SECRET_KEY?.trim() ?? '',
+      bucket: env.COS_BUCKET?.trim() ?? '',
+      region: env.COS_REGION?.trim() || 'ap-guangzhou',
+      sseAes256: boolEnv(env, 'COS_SSE_AES256', true),
+      mockBaseUrl: env.COS_MOCK_BASE_URL?.trim() ?? '',
+    },
+    transfer: {
+      maxFileSize: intEnv(env, 'TRANSFER_MAX_FILE_SIZE', 2 * 1024 * 1024 * 1024),
+      multipartThreshold: intEnv(env, 'TRANSFER_MULTIPART_THRESHOLD', 16 * 1024 * 1024),
+      chunkSize: intEnv(env, 'TRANSFER_CHUNK_SIZE', 8 * 1024 * 1024),
+      signExpiresSec: intEnv(env, 'TRANSFER_SIGN_EXPIRES_SEC', 900),
+      taskTtlMs: intEnv(env, 'TRANSFER_TASK_TTL_MS', 72 * 3600 * 1000),
+    },
     auth: {
       timeWindowMs: intEnv(env, 'AUTH_TIME_WINDOW_MS', 120_000),
       nonceTtlMs: intEnv(env, 'NONCE_TTL_MS', 300_000),
@@ -78,4 +122,36 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       wsHeartbeatTimeoutMs: intEnv(env, 'WS_HEARTBEAT_TIMEOUT_MS', 90_000),
     },
   };
+}
+
+function boolEnv(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = env[key];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
+}
+
+/**
+ * 未显式指定时：配置了 COS 凭证就使用真实 COS，否则退回内存 Mock，
+ * 保证本地开发无需云端凭证也能跑通全链路。
+ */
+function resolveCosProvider(env: NodeJS.ProcessEnv): 'cos' | 'mock' {
+  const explicit = env.COS_PROVIDER?.trim().toLowerCase();
+  if (explicit === 'cos' || explicit === 'mock') return explicit;
+  if (explicit !== undefined && explicit !== '') {
+    throw new Error(`COS_PROVIDER 只能是 cos 或 mock，当前值：${explicit}`);
+  }
+  return env.COS_SECRET_ID?.trim() && env.COS_SECRET_KEY?.trim() ? 'cos' : 'mock';
+}
+
+/** 真实 COS 模式下的必填项校验（延迟到建服务器时，便于 mock 测试） */
+export function assertCosConfig(config: AppConfig): void {
+  if (config.cos.provider !== 'cos') return;
+  for (const [key, value] of [
+    ['COS_SECRET_ID', config.cos.secretId],
+    ['COS_SECRET_KEY', config.cos.secretKey],
+    ['COS_BUCKET', config.cos.bucket],
+    ['COS_REGION', config.cos.region],
+  ] as const) {
+    if (!value) throw new Error(`COS_PROVIDER=cos 时缺少环境变量 ${key}`);
+  }
 }

@@ -20,6 +20,8 @@ pub enum CoreError {
 
     #[error("WebSocket 未连接")]
     NotConnected,
+    #[error("任务已取消")]
+    Cancelled,
 
     #[error("设备已被吊销")]
     Revoked,
@@ -60,6 +62,12 @@ impl CoreError {
 impl From<rusqlite::Error> for CoreError {
     fn from(value: rusqlite::Error) -> Self {
         CoreError::Storage(value.to_string())
+    }
+}
+
+impl From<std::io::Error> for CoreError {
+    fn from(error: std::io::Error) -> Self {
+        CoreError::Storage(format!("IO 错误：{error}"))
     }
 }
 

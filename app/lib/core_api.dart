@@ -87,6 +87,61 @@ class CoreApi {
   static Future<void> revokeDevice(String deviceId) =>
       rust.revokeDevice(deviceId: deviceId);
 
+  static AppTransfer _transfer(rust.TransferTaskInfo task) => AppTransfer(
+        taskId: task.taskId,
+        direction: task.direction,
+        peerDeviceId: task.peerDeviceId,
+        fileName: task.fileName,
+        fileSize: task.fileSize,
+        doneBytes: task.doneBytes,
+        status: task.status,
+        localPath: task.localPath,
+        errorMessage: task.errorMessage,
+        transport: task.transport,
+        fileSha256: task.fileSha256,
+        createdAt: task.createdAt,
+      );
+
+  static Future<AppTransfer> sendFile({
+    required String toDeviceId,
+    required String localPath,
+    bool cleanupSource = false,
+  }) async {
+    final task = await rust.sendFile(
+      toDeviceId: toDeviceId,
+      localPath: localPath,
+      cleanupSource: cleanupSource ? 1 : 0,
+    );
+    return _transfer(task);
+  }
+
+  static Future<AppTransfer> acceptFile({
+    required String taskId,
+    required String saveDir,
+  }) async {
+    final task = await rust.acceptFile(taskId: taskId, saveDir: saveDir);
+    return _transfer(task);
+  }
+
+  static Future<void> pauseTransfer(String taskId) =>
+      rust.pauseTransfer(taskId: taskId);
+
+  static Future<void> resumeTransfer(String taskId) =>
+      rust.resumeTransfer(taskId: taskId);
+
+  static Future<void> cancelTransfer(String taskId) =>
+      rust.cancelTransfer(taskId: taskId);
+
+  static Future<List<AppTransfer>> syncIncomingTransfers() async {
+    final tasks = await rust.syncIncomingTransfers();
+    return tasks.map(_transfer).toList(growable: false);
+  }
+
+  static Future<List<AppTransfer>> listTransfers() async {
+    final tasks = await rust.listTransfers();
+    return tasks.map(_transfer).toList(growable: false);
+  }
+
   /// 事件以 JSON 字符串跨桥（kind 字段区分），详见 core/src/api/mod.rs。
   static void subscribe(void Function(Map<String, dynamic> event) onEvent) {
     rust.subscribeEvents(callback: (String raw) {

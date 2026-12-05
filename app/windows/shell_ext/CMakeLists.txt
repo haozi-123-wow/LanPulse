@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(LanPulseShellExt CXX)
+add_library(LanPulseShellExt SHARED LanPulseShellExt.cpp)
+target_compile_definitions(LanPulseShellExt PRIVATE UNICODE _UNICODE)
+target_link_libraries(LanPulseShellExt PRIVATE shlwapi ole32)

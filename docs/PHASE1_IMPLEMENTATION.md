@@ -42,10 +42,10 @@
 | 命令 | 结果 |
 | --- | --- |
 | `cd server && npm run typecheck` | 通过 |
-| `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **19 passed / 0 failed**（单元 11 + 端到端 T1–T8） |
+| `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **20 passed / 0 failed**（单元 11 + 端到端 T1–T9） |
 | `cd server && npm run build` | 通过，生成 `dist/` |
 | `cd core && cargo test --lib` | **3 passed / 0 failed** |
-| `cd core && cargo test --test integration_server -- --ignored` | **1 passed**（A/B/C 真实核心 ↔ 真实服务端） |
+| `cd core && cargo test --test integration_server -- --ignored` | **4 passed**（真实核心 ↔ 真实服务端，含 95s 心跳保活） |
 
 集成测试覆盖链路：
 
@@ -54,7 +54,23 @@
 3. A、B 建立 WSS，A → B 发送业务信令，载荷逐字节一致；
 4. A 吊销 B：B 收到 `device_revoked` 后连接以 4003 关闭，`sync_roster` 返回 `Revoked`；
 5. C 以旧名册版本上线：`auth_ok` 后收到 `roster_sync`，本地 SQLite 中 B 变为 `revoked`；
-6. A 上报内网候选地址成功（Phase 3 预埋）。
+6. A 上报内网候选地址成功（Phase 3 预埋）；
+7. A 静默心跳 95s（服务端 90s 超时）后仍能发送信令，证明 30s 心跳生效；
+8. B 后上线时从 `auth_ok.online_device_ids` 收到 A 的在线事件；
+9. B 被吊销后以同一私钥、全新本地状态重连，收到 `DEVICE_REVOKED` 并落盘 `revoked`。
+
+## 2.1 实测反馈修复记录
+
+| 级别 | 问题 | 修复 |
+| --- | --- | --- |
+| P0 | 客户端不发心跳，空闲 90s 被服务端踢下线 | `core/src/core.rs` 每 30s 发送 `ping`；新增 95s 集成测试 |
+| P0 | 吊销状态被 `Disconnected` 覆盖，重启丢失 | `ws_loop` 不再覆盖 `Revoked`；`Core::init` 从 SQLite 初始化 `revoked` |
+| P0 | 注册失败后重试锁死（`OnceLock` + 新私钥失配） | `api::init_core` 可重建核心；App 重试复用已存私钥与 `device_id` |
+| P1 | `auth_ok.online_device_ids` 被忽略 | 鉴权成功后逐个发出 `PresenceChanged{online:true}` |
+| P1 | 心跳超时踢人不广播离线 | `hub.ts` 先 `terminate()`，由 `onClosed` 统一删会话并广播；新增 T9 |
+| P1 | 被吊销设备重连时 `DEVICE_REVOKED` 被当作普通鉴权失败 | `auth_error` 识别 `DEVICE_REVOKED` 返回 `Revoked` 并落盘 |
+
+
 
 ## 3. 与设计文档的偏差
 
@@ -71,7 +87,7 @@
 
 - `app/` 未经 `flutter analyze`、未在 Linux/Android 真机运行（无 Flutter SDK / GTK / NDK）；
 - 未在真实 MySQL 5.7 上执行迁移与并发测试；
-- 未做大并发、长时间心跳与弱网测试；
+- 未做大并发与弱网测试（心跳已做单连接 95s 保活验证）；
 - 局域网 TLS 直连、UDP 发现、COS 传输等属后续 Phase。
 
 ## 5. 复现步骤

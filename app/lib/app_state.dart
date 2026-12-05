@@ -16,7 +16,11 @@ class AppState extends ChangeNotifier {
 
   AppIdentity? identity;
   List<AppPeer> peers = const [];
+  List<AppTransfer> transfers = const [];
   final Set<String> _online = <String>{};
+
+  /// 系统分享/右键菜单带入、尚未选择目标设备的文件。
+  final List<PendingShareFile> pendingShareFiles = <PendingShareFile>[];
 
   String connection = 'disconnected';
   String? lastError;
@@ -63,9 +67,14 @@ class AppState extends ChangeNotifier {
         privateKey: stored.privateKey,
       );
       _listen();
-      if (identity!.isActive) {
+      if (identity!.status == 'revoked') {
+        // 重启后仍要保留吊销状态，禁止自动重连。
+        connection = 'revoked';
+        _refuseReconnect = true;
+      } else if (identity!.isActive) {
         await CoreApi.connectWs();
         await refresh();
+        await refreshTransfers();
       }
     } catch (error) {
       lastError = '$error';
@@ -75,7 +84,10 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 首次注册：生成私钥 → 安全存储 → 初始化核心 → 服务端注册 → 建立 WSS。
+  /// 首次注册：复用/生成私钥 → 安全存储 → 初始化核心 → 服务端注册 → 建立 WSS。
+  ///
+  /// 重试语义：私钥与设备 ID 一旦生成就复用，避免 SQLite 中已保存的身份公钥
+  /// 与 SecureStore 中新私钥失配；`init_core` 会按新地址重建核心实例。
   /// 返回错误文本；成功返回 null。
   Future<String?> register({
     required String serverUrl,
@@ -87,15 +99,17 @@ class AppState extends ChangeNotifier {
     lastError = null;
     notifyListeners();
     try {
+      final stored = await _store.read();
       final random = Random.secure();
-      final privateKey = Uint8List.fromList(
-        List<int>.generate(32, (_) => random.nextInt(256)),
-      );
-      final hex = List<String>.generate(
-        8,
-        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-      ).join();
-      final deviceId = '${platform}-$hex';
+      final privateKey = stored?.privateKey ??
+          Uint8List.fromList(
+            List<int>.generate(32, (_) => random.nextInt(256)),
+          );
+      final deviceId = stored?.deviceId ??
+          '${platform}-${List<String>.generate(
+            8,
+            (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+          ).join()}';
 
       await _store.write(StoredIdentity(
         privateKey: privateKey,
@@ -112,8 +126,10 @@ class AppState extends ChangeNotifier {
         platform: platform,
         privateKey: privateKey,
       );
-      _listen();
       identity = await CoreApi.registerDevice(deploySecret);
+      // init_core 可能重建了核心实例；旧订阅随旧事件通道关闭，这里重新订阅。
+      _listening = false;
+      _listen();
       await CoreApi.connectWs();
       await refresh();
       return null;
@@ -173,6 +189,38 @@ class AppState extends ChangeNotifier {
                 : peer)
             .toList(growable: false);
         break;
+      case 'transfer_offered':
+        final raw = event['task'];
+        if (raw is Map) {
+          _upsertTransfer(AppTransfer.fromJson(Map<String, dynamic>.from(raw)));
+        }
+        break;
+      case 'transfer_progress':
+        final taskId = event['task_id'] as String?;
+        if (taskId != null) {
+          transfers = transfers
+              .map((task) => task.taskId == taskId
+                  ? task.copyWith(
+                      doneBytes: (event['done_bytes'] as num?)?.toInt(),
+                    )
+                  : task)
+              .toList(growable: false);
+        }
+        break;
+      case 'transfer_state_changed':
+        final taskId = event['task_id'] as String?;
+        if (taskId != null) {
+          transfers = transfers
+              .map((task) => task.taskId == taskId
+                  ? task.copyWith(
+                      status: event['status'] as String?,
+                      localPath: event['local_path'] as String?,
+                      errorMessage: event['error_message'] as String?,
+                    )
+                  : task)
+              .toList(growable: false);
+        }
+        break;
       case 'device_revoked':
         final deviceId = event['device_id'] as String?;
         if (deviceId == null) break;
@@ -190,6 +238,118 @@ class AppState extends ChangeNotifier {
       default:
         break;
     }
+    notifyListeners();
+  }
+
+  /// 读取本地传输任务（登录/切页时刷新）。
+  Future<void> refreshTransfers() async {
+    try {
+      transfers = await CoreApi.listTransfers();
+    } catch (error) {
+      lastError = '$error';
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// 默认落盘目录：Android 用 App 文档目录，桌面优先 Downloads。
+  Future<String> defaultSaveDir() async {
+    if (!Platform.isAndroid) {
+      final downloads = await getDownloadsDirectory();
+      if (downloads != null) return downloads.path;
+    }
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/LanPulse');
+    if (!dir.existsSync()) {
+      await dir.create(recursive: true);
+    }
+    return dir.path;
+  }
+
+  /// 发送一批文件（桌面右键/Android 分享可一次多个）。
+  Future<void> sendFiles(
+    List<String> paths,
+    String toDeviceId, {
+    bool cleanupSource = false,
+  }) async {
+    for (final path in paths) {
+      try {
+        final task = await CoreApi.sendFile(
+          toDeviceId: toDeviceId,
+          localPath: path,
+          cleanupSource: cleanupSource,
+        );
+        _upsertTransfer(task);
+      } catch (error) {
+        lastError = '$error';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> acceptTransfer(String taskId) async {
+    try {
+      final task = await CoreApi.acceptFile(
+        taskId: taskId,
+        saveDir: await defaultSaveDir(),
+      );
+      _upsertTransfer(task);
+    } catch (error) {
+      lastError = '$error';
+    }
+    notifyListeners();
+  }
+
+  Future<void> pauseTransfer(String taskId) async {
+    try {
+      await CoreApi.pauseTransfer(taskId);
+    } catch (error) {
+      lastError = '$error';
+    }
+    notifyListeners();
+  }
+
+  Future<void> resumeTransfer(String taskId) async {
+    try {
+      await CoreApi.resumeTransfer(taskId);
+    } catch (error) {
+      lastError = '$error';
+    }
+    notifyListeners();
+  }
+
+  Future<void> cancelTransfer(String taskId) async {
+    try {
+      await CoreApi.cancelTransfer(taskId);
+    } catch (error) {
+      lastError = '$error';
+    }
+    notifyListeners();
+  }
+
+  void _upsertTransfer(AppTransfer task) {
+    final next = [...transfers];
+    final index = next.indexWhere((item) => item.taskId == task.taskId);
+    if (index >= 0) {
+      next[index] = task;
+    } else {
+      next.insert(0, task);
+    }
+    transfers = next;
+  }
+
+  /// 把系统分享带来的文件放入待发送队列（界面会自动切到传输页）。
+  void enqueueShareFiles(List<String> paths, {bool cleanupSource = false}) {
+    for (final path in paths) {
+      pendingShareFiles.add(
+        PendingShareFile(path: path, cleanupSource: cleanupSource),
+      );
+    }
+    notifyListeners();
+  }
+
+  void clearPendingShareFiles() {
+    pendingShareFiles.clear();
     notifyListeners();
   }
 

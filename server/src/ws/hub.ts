@@ -457,6 +457,27 @@ export class WsHub {
     }
   }
 
+  /** 服务端主动向单台在线设备推送业务信令（离线直接丢弃，由对方上线拉取） */
+  notifyDevice(
+    deviceId: string,
+    type: string,
+    payload: Record<string, unknown>,
+    ttlMs: number,
+  ): boolean {
+    const session = this.sessions.get(deviceId);
+    if (!session || !session.authed) return false;
+    this.sendFrame(session.socket, {
+      id: randomUUID(),
+      type,
+      from: 'server',
+      to: deviceId,
+      ts: Date.now(),
+      ttl_ms: ttlMs,
+      payload,
+    });
+    return true;
+  }
+
   onlineDeviceIds(groupId: string): string[] {
     return [...this.sessions.values()]
       .filter((s) => s.authed && s.groupId === groupId)
@@ -488,7 +509,8 @@ export class WsHub {
     for (const session of this.sessions.values()) {
       if (now - session.lastSeenAt > this.config.auth.wsHeartbeatTimeoutMs) {
         this.log.debug({ deviceId: session.deviceId }, 'WSS 心跳超时，断开连接');
-        this.sessions.delete(session.deviceId!);
+        // 不要先 delete：terminate 触发的 close 回调需要按 session 身份
+        // 完成删除并向同组广播 presence_update(online:false)。
         session.socket.terminate();
       }
     }

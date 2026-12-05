@@ -1,15 +1,15 @@
 # LanPulse
 
-Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权**。
+Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权** 与 **Phase 2：COS 中转文件传输 + 三端快捷发送**。
 
 ## 目录
 
 | 目录 | 内容 |
 | --- | --- |
-| `docs/` | 架构与 Phase 1 详细设计（协议、表结构、验收清单） |
+| `docs/` | 架构、Phase 1/2 详细设计与实现报告 |
 | `server/` | Node.js 20 + Fastify + `ws` + MySQL 服务端 |
-| `core/` | Rust 共享核心库（Ed25519、本地 SQLite、HTTP/WSS 客户端） |
-| `app/` | Flutter 最小联调客户端（注册引导 + 设备列表 + 吊销） |
+| `core/` | Rust 共享核心库（Ed25519、本地 SQLite、HTTP/WSS、COS 断点传输引擎） |
+| `app/` | Flutter 客户端（注册/设备/传输 + 三端分享源码） |
 
 ## 快速开始（服务端）
 
@@ -28,7 +28,7 @@ MYSQL_DATABASE=lanpulse_test npm run migrate
 TEST_MYSQL_DATABASE=lanpulse_test npm test
 ```
 
-`npm test` 覆盖设计文档验收 T1–T8（真实 MySQL/MariaDB + 真实 WebSocket）：
+`npm test` 覆盖设计文档验收 T1–T8、心跳超时广播回归 T9，以及 Phase 2 的 7 个 COS 用例（共 27 个）：
 
 | 用例 | 断言 |
 | --- | --- |
@@ -40,6 +40,27 @@ TEST_MYSQL_DATABASE=lanpulse_test npm test
 | T6 | WSS 双向投递；过期 TTL 静默丢弃；离线返回 `PEER_OFFLINE` |
 | T7 | 吊销在线设备 → `device_revoked` + 4003，后续请求 403，重连仍 4003 |
 | T8 | 离线设备带旧名册上线 → `auth_ok` 后收到 `roster_sync` |
+| T9 | 静默设备心跳超时被踢 → 同组在线设备收到 `presence_update{online:false}` |
+
+## Phase 2：文件传输
+
+设计与实现报告：[PHASE2_DESIGN.md](docs/PHASE2_DESIGN.md)、
+[PHASE2_IMPLEMENTATION.md](docs/PHASE2_IMPLEMENTATION.md)。
+
+```bash
+# 未配置 COS 凭证时服务端自动使用 Mock COS；配置后走真实私有桶
+COS_SECRET_ID=... COS_SECRET_KEY=... COS_BUCKET=... COS_REGION=... npm run dev
+
+cd core
+# 先启动服务端（Mock COS，127.0.0.1:8787）
+cargo test --test transfer_server -- --ignored
+```
+
+- 服务端 7 个预签名接口，客户端不接触腾讯云 SDK。
+- Rust 引擎：分片/单传、ETag 断点、Range 下载、403 续签、SHA-256 校验、
+  `.part` 原子落盘、重名编号、暂停/继续/取消、分享缓存清理。
+- Flutter 传输 Tab、`lanpulse --send` 单实例 IPC、Linux/Windows/Android
+  系统右键与分享入口源码详见 `app/` 与实现报告。
 
 ## Rust 核心库
 
@@ -47,25 +68,37 @@ TEST_MYSQL_DATABASE=lanpulse_test npm test
 cd core
 cargo test --lib                          # 签名串/证书/加解密单元测试
 # 端到端（需先启动服务端；默认使用 .env 里的开发密钥与 127.0.0.1:8787）
-cargo test --test integration_server -- --ignored
+# 集成测试共享测试库，必须串行执行
+cargo test --test integration_server -- --ignored --test-threads=1
 ```
 
-集成测试会创建 A/B/C 三个真实 `Core` 实例（临时目录 + SQLite），覆盖注册、
-增量名册、WSS 鉴权、Envelope 投递、吊销踢下线、吊销后拒绝同步、旧名册设备上线追平。
+集成测试会创建真实 `Core` 实例（临时目录 + SQLite），覆盖注册、增量名册、
+WSS 鉴权、Envelope 投递、吊销踢下线、吊销后拒绝同步、旧名册设备上线追平；
+另外覆盖 30s 心跳跨过服务端 90s 空闲超时（约 95s）、后上线设备从 `auth_ok`
+补齐初始在线集合、本地状态丢失后用同一私钥重连被吊销设备仍能识别 `DEVICE_REVOKED`。
 
-可选环境变量：`LANPULSE_SERVER_URL`、`LANPULSE_DEPLOY_SECRET`。
+可选环境变量：`LANPULSE_SERVER_URL`、`LANPULSE_DEPLOY_SECRET`；
+`LANPULSE_WS_HEARTBEAT_MS` 可缩短心跳周期（默认 30000ms，测试用）。
 
 ## Flutter 客户端
 
 需要 Flutter 3.24+ 与 `flutter_rust_bridge_codegen`，详见 [`app/README.md`](app/README.md)。
 当前仓库已提交完整界面与桥接层代码，但**未在本环境编译运行**（本机无 Flutter SDK/GTK 工具链）。
 
+## Phase 2 已知限制
+
+- 本机没有真实腾讯云 COS 凭证，真实桶的预签名/分片/下载未实测；自动化测试全部使用
+  Mock COS（与真实 COS 相同的 HTTP/Range/ETag 语义）。
+- Flutter UI、Android/Windows 原生集成、COM DLL/MSIX 未编译验证（环境无 Flutter/Windows SDK）。
+- Windows 单实例使用回环端口而非设计中的 Named Pipe；Linux 使用 Unix Socket。
+- 断点续传与磁盘不足等 T19–T22 场景有实现但未全部自动化。
+
 ## Phase 1 已知限制与偏差
 
 - 本地验证数据库为 **MariaDB 11.8**（SQL 与 `server/sql/001_init.sql` 按 MySQL 5.7 兼容写法编写），
   未在真实 MySQL 5.7 上复测。
-- 核心库按设计文档使用 `rustls`，但当前构建环境缺少 `cmake`/OpenSSL 头文件，
-  Phase 1 以纯 `http://` / `ws://` 构建；核心库显式拒绝 `https://`，局域网 TLS 属 Phase 3。
+- Phase 2 已为核心库启用 `rustls`（ring provider，无需 cmake/OpenSSL），
+  `https://` / `wss://` 可用；服务端本身仍未内置 TLS 证书，局域网 TLS 属 Phase 3。
 - 本环境无 Flutter/FRB codegen，`app/lib/src/rust/*` 需在有 Flutter 的机器上生成；
   `subscribe_events` 以 JSON 字符串回调代替 `StreamSink<CoreEvent>`（语义一致，见 `core/src/api/mod.rs`）。
 - 安全上比文档更严格：注册请求同样校验时间窗与 `nonce`；禁止吊销本机自身（返回 `FORBIDDEN`）。

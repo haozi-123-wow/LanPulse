@@ -320,4 +320,72 @@ describe('Phase 1 验收（T1–T8）', () => {
       wsC.close();
     }
   });
+
+  it('T9 心跳超时被服务端断开时，同组设备收到离线广播', async () => {
+    const heartbeatApp = await buildApp({
+      config: testConfig({
+        wsHeartbeatTimeoutMs: 400,
+        wsHeartbeatIntervalMs: 400,
+      }),
+      logger: false,
+    });
+    await heartbeatApp.listen({ port: 0, host: '127.0.0.1' });
+    const address = heartbeatApp.server.address() as AddressInfo;
+    const hbBaseUrl = `http://127.0.0.1:${address.port}`;
+    const hbWsUrl = `ws://127.0.0.1:${address.port}/ws`;
+    const keysD = generateDeviceKeys();
+    const keysE = generateDeviceKeys();
+    const D = 'dev-d-heartbeat';
+    const E = 'dev-e-heartbeat';
+    let wsD: TestWsClient | undefined;
+    let wsE: TestWsClient | undefined;
+    try {
+      const registrations: Array<[string, DeviceKeyPair, string]> = [
+        [D, keysD, '心跳-D'],
+        [E, keysE, '心跳-E'],
+      ];
+      for (const [deviceId, keys, name] of registrations) {
+        const registered = await registerDevice({
+          baseUrl: hbBaseUrl,
+          deploySecret: DEPLOY_SECRET,
+          deviceId,
+          name,
+          keys,
+        });
+        assert.equal(registered.status, 201);
+      }
+
+      wsD = await TestWsClient.connect(hbWsUrl);
+      const authD = await wsD.authenticate(D, keysD, 0);
+      assert.equal(authD.type, 'auth_ok');
+
+      const eClient = await TestWsClient.connect(hbWsUrl);
+      wsE = eClient;
+      const authE = await eClient.authenticate(E, keysE, 0);
+      assert.equal(authE.type, 'auth_ok');
+
+      // D 静默不发心跳；E 持续 ping 保持在线。
+      const pinger = setInterval(
+        () => eClient.send({ type: 'ping', ts: Date.now() }),
+        150,
+      );
+      let offline: any;
+      try {
+        offline = await eClient.waitFor(
+          (m) =>
+            m.type === 'presence_update' &&
+            m.device_id === D &&
+            m.online === false,
+          8_000,
+        );
+      } finally {
+        clearInterval(pinger);
+      }
+      assert.equal(offline.online, false);
+    } finally {
+      wsD?.close();
+      wsE?.close();
+      await heartbeatApp.close();
+    }
+  });
 });

@@ -4,33 +4,50 @@
 //! 当前接收 Rust 回调而非 `StreamSink<CoreEvent>`（本环境未安装 Flutter/FRB 代码生成），
 //! 接入 FRB 时只需把回调桥接到 `StreamSink`。
 //!
-//! 进程内单例：`init_core` 只允许成功一次。
+//! 进程内单例：`init_core` 会重建核心实例，用于首次注册失败后修改
+//! 服务端地址/参数重试（旧实例的 WSS 任务会被主动断开）。
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::broadcast;
 
 use crate::core::Core;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
-use crate::models::{CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest};
+use crate::models::{
+    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest, TransferTaskInfo,
+};
 
-static INSTANCE: OnceLock<Arc<Core>> = OnceLock::new();
+static INSTANCE: OnceLock<Mutex<Option<Arc<Core>>>> = OnceLock::new();
 
-fn instance() -> Result<Arc<Core>, CoreError> {
-    INSTANCE.get().cloned().ok_or(CoreError::NotInitialized)
+fn slot() -> &'static Mutex<Option<Arc<Core>>> {
+    INSTANCE.get_or_init(|| Mutex::new(None))
 }
 
-/// 初始化核心（打开本地库、加载身份、生成证书）。重复调用返回同一实例。
+fn instance() -> Result<Arc<Core>, CoreError> {
+    slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .ok_or(CoreError::NotInitialized)
+}
+
+/// 初始化/重建核心（打开本地库、加载身份、生成证书）。
+///
+/// 重复调用会以新配置重建实例，并断开旧实例的 WSS 连接：
+/// 首次注册失败后用户修改地址/密钥重试时，不能因为进程级单例而沿用旧配置。
 pub async fn init_core(config: CoreInitConfig) -> Result<IdentityInfo, CoreError> {
-    if let Some(core) = INSTANCE.get() {
-        return Ok(core.identity_info().await);
-    }
     let core = Arc::new(Core::init(config).await?);
     let info = core.identity_info().await;
-    // 并发初始化时以先写入者为准
-    if INSTANCE.set(Arc::clone(&core)).is_err() {
-        return Ok(instance()?.identity_info().await);
+    let previous = {
+        let mut guard = slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.replace(Arc::clone(&core))
+    };
+    if let Some(previous) = previous {
+        // 重建时静默断开旧连接；旧广播通道随之关闭，旧订阅任务自然退出。
+        let _ = previous.disconnect_ws().await;
     }
     Ok(info)
 }
@@ -70,6 +87,45 @@ pub async fn update_endpoints(
     instance()?
         .update_endpoints(cert_fp.as_deref(), &endpoints)
         .await
+}
+
+// ===== Phase 2：文件传输（COS 中转）=====
+
+/// 发送本地文件给同组在线/离线设备（离线时接收方上线后自动追平）。
+pub async fn send_file(
+    to_device_id: String,
+    local_path: String,
+    cleanup_source: bool,
+) -> Result<TransferTaskInfo, CoreError> {
+    instance()?
+        .send_file(&to_device_id, &local_path, cleanup_source)
+        .await
+}
+
+/// 接收文件到指定目录（含磁盘预检、断点续传与 SHA-256 校验）。
+pub async fn accept_file(task_id: String, save_dir: String) -> Result<TransferTaskInfo, CoreError> {
+    instance()?.accept_file(&task_id, &save_dir).await
+}
+
+pub async fn pause_transfer(task_id: String) -> Result<(), CoreError> {
+    instance()?.pause_transfer(&task_id).await
+}
+
+pub async fn resume_transfer(task_id: String) -> Result<(), CoreError> {
+    instance()?.resume_transfer(&task_id).await
+}
+
+pub async fn cancel_transfer(task_id: String) -> Result<(), CoreError> {
+    instance()?.cancel_transfer(&task_id).await
+}
+
+/// 上线后主动拉取服务端待收队列（离线期间的文件提议）。
+pub async fn sync_incoming_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
+    instance()?.sync_incoming_transfers().await
+}
+
+pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
+    instance()?.list_transfers()
 }
 
 /// 订阅核心事件。
@@ -150,6 +206,34 @@ fn event_json(event: &CoreEvent) -> String {
             "kind": "delivery_failed",
             "ref_id": ref_id,
             "reason": reason,
+        }),
+        CoreEvent::TransferOffered { task } => serde_json::json!({
+            "kind": "transfer_offered",
+            "task": task,
+        }),
+        CoreEvent::TransferProgress {
+            task_id,
+            done_bytes,
+            total_bytes,
+            speed_bps,
+        } => serde_json::json!({
+            "kind": "transfer_progress",
+            "task_id": task_id,
+            "done_bytes": done_bytes,
+            "total_bytes": total_bytes,
+            "speed_bps": speed_bps,
+        }),
+        CoreEvent::TransferStateChanged {
+            task_id,
+            status,
+            local_path,
+            error_message,
+        } => serde_json::json!({
+            "kind": "transfer_state_changed",
+            "task_id": task_id,
+            "status": status,
+            "local_path": local_path,
+            "error_message": error_message,
         }),
     };
     value.to_string()

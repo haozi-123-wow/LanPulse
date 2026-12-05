@@ -1,0 +1,10 @@
+Windows Registry Editor Version 5.00
+
+; Win10/Win11 经典右键菜单（当前用户，无需管理员）。
+; 安装前把 <LANPULSE_EXE> 替换为 lanpulse.exe 的绝对路径。
+[HKEY_CURRENT_USER\Software\Classes\*\shell\LanPulseSend]
+@="通过 LanPulse 发送"
+"Icon"="<LANPULSE_EXE>,0"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\LanPulseSend\command]
+@="\"<LANPULSE_EXE>\" --send \"%1\""

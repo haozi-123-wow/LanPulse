@@ -1,13 +1,39 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
-import 'screens/device_list_page.dart';
+import 'screens/home_page.dart';
 import 'screens/register_page.dart';
+import 'single_instance.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final sendIndex = args.indexOf('--send');
+  final sendFiles = sendIndex >= 0
+      ? args.skip(sendIndex + 1).where((arg) => !arg.startsWith('-')).map(
+            (path) => File(path).absolute.path,
+          ).toList()
+      : <String>[];
+
+  // 已有主进程：把文件交给它，当前进程立即退出（避免多开抢 SQLite/顶号）。
+  if (sendFiles.isNotEmpty && await SingleInstance.tryForward(sendFiles)) {
+    exit(0);
+  }
+
   final state = AppState();
   await state.bootstrap();
+  if (sendFiles.isNotEmpty) {
+    state.enqueueShareFiles(sendFiles);
+    await SingleInstance.listen((batch) {
+      state.enqueueShareFiles(batch);
+    });
+  } else {
+    await SingleInstance.listen((batch) {
+      state.enqueueShareFiles(batch);
+    });
+  }
   runApp(LanPulseApp(state: state));
 }
 
@@ -34,7 +60,7 @@ class LanPulseApp extends StatelessWidget {
             );
           }
           return state.registered
-              ? DeviceListPage(state: state)
+              ? HomePage(state: state)
               : RegisterPage(state: state);
         },
       ),

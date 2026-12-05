@@ -49,19 +49,15 @@ pub fn parse_peer(value: &Value) -> Option<PeerDevice> {
 impl ApiClient {
     pub fn new(base: &str, device_id: &str, key: SigningKey) -> Result<Self, CoreError> {
         let base = base.trim_end_matches('/').to_string();
-        if base.starts_with("https://") {
-            return Err(CoreError::InvalidArgument(
-                "Phase 1 核心库未启用 TLS，请使用 http:// 服务端地址（局域网 TLS 属 Phase 3）"
-                    .into(),
-            ));
-        }
-        if !base.starts_with("http://") {
+        if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(CoreError::InvalidArgument(format!(
-                "server_url 必须以 http:// 开头，收到：{base}"
+                "server_url 必须以 http:// 或 https:// 开头，收到：{base}"
             )));
         }
+        // LanPulse 目标都是局域网/直连地址，避免系统代理把内网请求转发出错。
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
+            .no_proxy()
             .build()?;
         Ok(Self {
             base,
@@ -73,6 +69,11 @@ impl ApiClient {
 
     pub fn base_url(&self) -> &str {
         &self.base
+    }
+
+    /// 复用连接池直接访问预签名 COS URL。
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
     }
 
     fn sign_headers(&self, method: &str, path: &str, body: &[u8]) -> (String, String, String) {
@@ -178,6 +179,120 @@ impl ApiClient {
         .await
     }
 
+    // ===== Phase 2：COS 中转接口（全部 Ed25519 签名）=====
+
+    pub async fn transfer_init(
+        &self,
+        to_device_id: &str,
+        file_name: &str,
+        file_size: u64,
+        file_sha256: &str,
+    ) -> Result<InitUploadResponse, CoreError> {
+        let data = self
+            .signed(
+                reqwest::Method::POST,
+                "/api/v1/cos/upload/init",
+                Some(json!({
+                    "to_device_id": to_device_id,
+                    "file_name": file_name,
+                    "file_size": file_size,
+                    "file_sha256": file_sha256,
+                })),
+            )
+            .await?;
+        serde_json::from_value(data)
+            .map_err(|e| CoreError::Protocol(format!("init 响应格式错误：{e}")))
+    }
+
+    pub async fn transfer_parts(
+        &self,
+        task_id: &str,
+        part_numbers: &[u32],
+    ) -> Result<Vec<PartUrl>, CoreError> {
+        let data = self
+            .signed(
+                reqwest::Method::POST,
+                &format!("/api/v1/cos/upload/{task_id}/parts"),
+                Some(json!({ "part_numbers": part_numbers })),
+            )
+            .await?;
+        #[derive(serde::Deserialize)]
+        struct PartsData {
+            parts: Vec<PartUrl>,
+        }
+        let parsed: PartsData = serde_json::from_value(data)
+            .map_err(|e| CoreError::Protocol(format!("parts 响应格式错误：{e}")))?;
+        Ok(parsed.parts)
+    }
+
+    pub async fn transfer_complete(
+        &self,
+        task_id: &str,
+        parts: &[(u32, String)],
+    ) -> Result<(), CoreError> {
+        let parts: Vec<Value> = parts
+            .iter()
+            .map(|(number, etag)| json!({ "part_number": number, "etag": etag }))
+            .collect();
+        self.signed(
+            reqwest::Method::POST,
+            &format!("/api/v1/cos/upload/{task_id}/complete"),
+            Some(json!({ "parts": parts })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn transfer_abort(&self, task_id: &str) -> Result<(), CoreError> {
+        self.signed(
+            reqwest::Method::POST,
+            &format!("/api/v1/cos/tasks/{task_id}/abort"),
+            Some(json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn transfer_download_info(&self, task_id: &str) -> Result<DownloadInfo, CoreError> {
+        let data = self
+            .signed(
+                reqwest::Method::GET,
+                &format!("/api/v1/cos/download/{task_id}"),
+                None,
+            )
+            .await?;
+        serde_json::from_value(data)
+            .map_err(|e| CoreError::Protocol(format!("download 响应格式错误：{e}")))
+    }
+
+    pub async fn transfer_delete(&self, task_id: &str) -> Result<(), CoreError> {
+        self.signed(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/cos/tasks/{task_id}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// 拉取服务端待收任务（离线追平）。
+    pub async fn transfer_list_incoming(&self) -> Result<Vec<RemoteTask>, CoreError> {
+        let data = self
+            .signed(
+                reqwest::Method::GET,
+                "/api/v1/cos/tasks?direction=incoming&status=ready&limit=100",
+                None,
+            )
+            .await?;
+        #[derive(serde::Deserialize)]
+        struct ListData {
+            tasks: Vec<RemoteTask>,
+        }
+        let parsed: ListData = serde_json::from_value(data)
+            .map_err(|e| CoreError::Protocol(format!("tasks 响应格式错误：{e}")))?;
+        Ok(parsed.tasks)
+    }
+
     pub async fn put_endpoints(
         &self,
         cert_fp: Option<&str>,
@@ -202,4 +317,43 @@ pub fn sign_register_proof(
 ) -> String {
     let message = crypto::build_register_signing_string(device_id, pubkey, timestamp, nonce);
     crypto::sign_base64(key, &message)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct InitUploadResponse {
+    pub task_id: String,
+    pub upload_mode: String,
+    pub put_url: Option<String>,
+    pub required_headers: Option<std::collections::BTreeMap<String, String>>,
+    pub chunk_size: Option<u64>,
+    pub total_parts: Option<u32>,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PartUrl {
+    pub part_number: u32,
+    pub put_url: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct DownloadInfo {
+    pub get_url: String,
+    pub file_size: u64,
+    pub file_sha256: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RemoteTask {
+    pub task_id: String,
+    pub from_device_id: String,
+    pub to_device_id: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub file_sha256: String,
+    pub status: String,
+    pub created_at: i64,
+    pub expires_at: u64,
 }

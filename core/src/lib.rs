@@ -13,11 +13,15 @@ pub mod events;
 pub mod http_client;
 pub mod models;
 pub mod storage;
+pub mod transfer;
 
 pub use crate::core::{Core, WS_BACKOFF_MS};
 pub use crate::error::CoreError;
 pub use crate::events::{CoreEvent, WsState};
-pub use crate::models::{CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest};
+pub use crate::models::{
+    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest, TransferTaskInfo,
+};
+pub use crate::transfer::TransferManager;
 
 /// 协议常量，供上层与测试引用。
 pub mod protocol {

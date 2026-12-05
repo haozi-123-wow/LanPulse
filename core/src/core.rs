@@ -13,14 +13,28 @@ use crate::crypto;
 use crate::error::CoreError;
 use crate::events::{CoreEvent, WsState};
 use crate::http_client::{parse_peer, sign_register_proof, ApiClient};
-use crate::models::{CoreInitConfig, IdentityInfo, PeerDevice};
+use crate::models::{CoreInitConfig, IdentityInfo, PeerDevice, TransferTaskInfo};
 use crate::storage::Storage;
+use crate::transfer::TransferManager;
 
 /// 断线重连退避：2s -> 5s -> 15s -> 30s（之后固定 30s）。
 pub const WS_BACKOFF_MS: [u64; 4] = [2_000, 5_000, 15_000, 30_000];
 const WS_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// 客户端主动心跳间隔。服务端只做 90s 入站超时，不会主动发 ping，
+/// 因此必须由客户端每 30s 发送一次 ping 来刷新 lastSeenAt。
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// 测试可通过 `LANPULSE_WS_HEARTBEAT_MS` 缩短心跳间隔（最小 50ms）。
+fn heartbeat_interval() -> Duration {
+    std::env::var("LANPULSE_WS_HEARTBEAT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|ms| *ms >= 50)
+        .map(Duration::from_millis)
+        .unwrap_or(WS_HEARTBEAT_INTERVAL)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
@@ -31,9 +45,15 @@ enum SessionEnd {
 }
 
 fn ws_url(server_url: &str) -> Result<String, CoreError> {
-    let rest = server_url
-        .strip_prefix("http://")
-        .ok_or_else(|| CoreError::InvalidArgument("WSS 连接要求 http:// 服务端地址".into()))?;
+    let (scheme, rest) = if let Some(rest) = server_url.strip_prefix("https://") {
+        ("wss", rest)
+    } else if let Some(rest) = server_url.strip_prefix("http://") {
+        ("ws", rest)
+    } else {
+        return Err(CoreError::InvalidArgument(
+            "server_url 必须以 http:// 或 https:// 开头".into(),
+        ));
+    };
     let (authority, path) = match rest.find('/') {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
@@ -42,7 +62,7 @@ fn ws_url(server_url: &str) -> Result<String, CoreError> {
         return Err(CoreError::InvalidArgument("server_url 缺少主机部分".into()));
     }
     Ok(format!(
-        "ws://{}{}/ws",
+        "{scheme}://{}{}/ws",
         authority,
         path.trim_end_matches('/')
     ))
@@ -55,9 +75,10 @@ fn close_code(frame: Option<&tokio_tungstenite::tungstenite::protocol::CloseFram
 pub struct Core {
     identity: RwLock<IdentityInfo>,
     key: SigningKey,
-    storage: StdMutex<Storage>,
-    api: ApiClient,
+    storage: Arc<StdMutex<Storage>>,
+    api: Arc<ApiClient>,
     events: broadcast::Sender<CoreEvent>,
+    transfers: Arc<TransferManager>,
     ws_out: Mutex<Option<mpsc::Sender<Message>>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
     ws_task: Mutex<Option<JoinHandle<()>>>,
@@ -131,19 +152,31 @@ impl Core {
         }
 
         storage.save_identity(&identity)?;
-        let api = ApiClient::new(&identity.server_url, &identity.device_id, key.clone())?;
+        let revoked = identity.status == "revoked";
+        let api = Arc::new(ApiClient::new(
+            &identity.server_url,
+            &identity.device_id,
+            key.clone(),
+        )?);
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let storage = Arc::new(StdMutex::new(storage));
+        let transfers = Arc::new(TransferManager::new(
+            Arc::clone(&api),
+            Arc::clone(&storage),
+            events.clone(),
+        ));
 
         Ok(Self {
             identity: RwLock::new(identity),
             key,
-            storage: StdMutex::new(storage),
+            storage,
             api,
             events,
+            transfers,
             ws_out: Mutex::new(None),
             ws_cancel: Mutex::new(None),
             ws_task: Mutex::new(None),
-            revoked: AtomicBool::new(false),
+            revoked: AtomicBool::new(revoked),
         })
     }
 
@@ -303,6 +336,51 @@ impl Core {
         Ok(())
     }
 
+    // ===== Phase 2：COS 传输入口（供 FRB 层与测试使用）=====
+
+    pub fn transfer_manager(&self) -> &TransferManager {
+        &self.transfers
+    }
+
+    pub async fn send_file(
+        self: &Arc<Self>,
+        to_device_id: &str,
+        local_path: &str,
+        cleanup_source: bool,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        self.transfers
+            .send_file(to_device_id, local_path, cleanup_source)
+            .await
+    }
+
+    pub async fn accept_file(
+        self: &Arc<Self>,
+        task_id: &str,
+        save_dir: &str,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        self.transfers.accept_file(task_id, save_dir).await
+    }
+
+    pub async fn pause_transfer(self: &Arc<Self>, task_id: &str) -> Result<(), CoreError> {
+        self.transfers.pause(task_id).await
+    }
+
+    pub async fn resume_transfer(self: &Arc<Self>, task_id: &str) -> Result<(), CoreError> {
+        self.transfers.resume(task_id).await
+    }
+
+    pub async fn cancel_transfer(self: &Arc<Self>, task_id: &str) -> Result<(), CoreError> {
+        self.transfers.cancel(task_id).await
+    }
+
+    pub async fn sync_incoming_transfers(&self) -> Result<Vec<TransferTaskInfo>, CoreError> {
+        self.transfers.sync_incoming().await
+    }
+
+    pub fn list_transfers(&self) -> Result<Vec<TransferTaskInfo>, CoreError> {
+        self.transfers.list()
+    }
+
     /// 建立 WSS 长连接（立即返回，连接结果通过事件推送）。
     pub async fn connect_ws(self: &Arc<Self>) -> Result<(), CoreError> {
         if self.revoked.load(Ordering::SeqCst) {
@@ -371,6 +449,7 @@ impl Core {
 
     async fn ws_loop(self: Arc<Self>, mut cancel: watch::Receiver<bool>) {
         let mut attempt = 0usize;
+        let mut ended_revoked = false;
         loop {
             if *cancel.borrow() {
                 break;
@@ -379,6 +458,7 @@ impl Core {
             let end = self.ws_session(&mut cancel).await;
             match end {
                 SessionEnd::Revoked => {
+                    ended_revoked = true;
                     self.mark_revoked().await;
                     self.emit(CoreEvent::WsStateChanged(WsState::Revoked));
                     break;
@@ -401,7 +481,10 @@ impl Core {
                 }
             }
         }
-        self.emit(CoreEvent::WsStateChanged(WsState::Disconnected));
+        // 被吊销时保留 Revoked，不能再被 Disconnected 覆盖（否则 Flutter 会误判为可重连）。
+        if !ended_revoked && !self.revoked.load(Ordering::SeqCst) {
+            self.emit(CoreEvent::WsStateChanged(WsState::Disconnected));
+        }
         *self.ws_cancel.lock().await = None;
         *self.ws_out.lock().await = None;
     }
@@ -472,8 +555,27 @@ impl Core {
                             Err(_) => continue,
                         };
                         match value["type"].as_str() {
-                            Some("auth_ok") => break,
+                            Some("auth_ok") => {
+                                // auth_ok 带初始在线集合；后上线设备必须据此刷新，
+                                // 否则已在线、但本地名册未标记的成员会显示为离线。
+                                if let Some(items) = value["online_device_ids"].as_array() {
+                                    for id in items.iter().filter_map(|id| id.as_str()) {
+                                        if id != identity.device_id {
+                                            self.emit(CoreEvent::PresenceChanged {
+                                                device_id: id.to_string(),
+                                                online: true,
+                                            });
+                                        }
+                                    }
+                                }
+                                break;
+                            }
                             Some("auth_error") => {
+                                // 服务端对已吊销设备先发 auth_error(DEVICE_REVOKED) 再 Close 4003；
+                                // 必须落盘吊销状态，不能当成普通鉴权失败直接重连。
+                                if value["code"].as_str() == Some("DEVICE_REVOKED") {
+                                    return SessionEnd::Revoked;
+                                }
                                 tracing::warn!(code = %value["code"], "WSS 鉴权失败");
                                 return SessionEnd::AuthFailed;
                             }
@@ -490,9 +592,8 @@ impl Core {
             }
         }
 
-        self.emit(CoreEvent::WsStateChanged(WsState::Connected));
-
-        // 写半部交给独立任务，读循环只处理入站帧
+        // 写半部交给独立任务，读循环只处理入站帧。
+        // 先挂上 ws_out 再发 Connected，保证监听者收到 Connected 后能立即发送。
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(64);
         *self.ws_out.lock().await = Some(out_tx);
         let writer = tokio::spawn(async move {
@@ -503,10 +604,34 @@ impl Core {
                 }
             }
         });
+        self.emit(CoreEvent::WsStateChanged(WsState::Connected));
+
+        // 上线后拉取待收队列（离线期间的文件提议）；限定 10s，避免阻塞读循环太久。
+        match tokio::time::timeout(Duration::from_secs(10), self.transfers.sync_incoming()).await {
+            Ok(Err(error)) => tracing::warn!(%error, "同步待收传输任务失败"),
+            Err(_) => tracing::warn!("同步待收传输任务超时"),
+            Ok(Ok(_)) => {}
+        }
 
         let mut end = SessionEnd::Closed;
+        // 客户端 30s 心跳：服务端只做 90s 入站超时，不主动 ping，必须由客户端刷新。
+        let mut heartbeat = tokio::time::interval(heartbeat_interval());
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        heartbeat.tick().await; // 丢弃立即触发的首帧，首跳从完整间隔后开始
         loop {
             tokio::select! {
+                _ = heartbeat.tick() => {
+                    let frame = json!({ "type": "ping", "ts": crypto::now_ms() });
+                    let sender = self.ws_out.lock().await.clone();
+                    match sender {
+                        Some(tx) => {
+                            if tx.send(Message::text(frame.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
                 _ = cancel.changed() => {
                     if let Some(tx) = self.ws_out.lock().await.as_ref() {
                         let _ = tx.send(Message::Close(None)).await;
@@ -615,6 +740,13 @@ impl Core {
                     reason: value["reason"].as_str().unwrap_or_default().to_string(),
                 });
             }
+            Some("file_offer") => {
+                if let Err(error) = self.transfers.on_file_offer(&value["payload"]) {
+                    tracing::warn!(%error, "处理 file_offer 失败");
+                }
+            }
+            Some("file_cancel") => self.transfers.on_file_cancel(&value["payload"]),
+            Some("file_completed") => self.transfers.on_file_completed(&value["payload"]),
             Some("lan_endpoints_update") => {
                 // Phase 3 才会使用候选地址；此处仅记录，不影响 Phase 1 名册。
                 tracing::debug!(device_id = %value["payload"]["device_id"], "收到内网候选地址更新");

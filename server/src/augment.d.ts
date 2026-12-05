@@ -4,6 +4,7 @@ import type { NonceCache } from './auth/nonce.js';
 import type { WsHub } from './ws/hub.js';
 import type { DeviceRow } from './db/types.js';
 import type { HttpAuthenticator } from './auth/http.js';
+import type { CosProvider } from './cos/types.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -12,6 +13,7 @@ declare module 'fastify' {
     nonces: NonceCache;
     hub: WsHub;
     httpAuth: HttpAuthenticator;
+    cosProvider: CosProvider;
   }
 
   interface FastifyRequest {

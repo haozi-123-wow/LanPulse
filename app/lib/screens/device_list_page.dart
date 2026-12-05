@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../models.dart';
+import '../shortcut_installer.dart';
 
 /// 设备列表页：本机信息、同组设备、在线状态、吊销与连接状态。
 class DeviceListPage extends StatelessWidget {
@@ -53,6 +56,14 @@ class DeviceListPage extends StatelessWidget {
     }
   }
 
+  Future<void> _installShortcuts(BuildContext context, bool install) async {
+    final message = install
+        ? await ShortcutInstaller.install()
+        : await ShortcutInstaller.uninstall();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final identity = state.identity;
@@ -74,6 +85,16 @@ class DeviceListPage extends StatelessWidget {
             onPressed: state.revoked || state.busy ? null : state.toggleConnection,
             icon: Icon(state.connected ? Icons.link_off : Icons.link),
           ),
+          if (Platform.isLinux || Platform.isWindows)
+            PopupMenuButton<String>(
+              tooltip: '快捷发送集成',
+              onSelected: (value) =>
+                  _installShortcuts(context, value == 'install'),
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: 'install', child: Text('安装右键菜单')),
+                PopupMenuItem(value: 'uninstall', child: Text('卸载右键菜单')),
+              ],
+            ),
         ],
       ),
       body: RefreshIndicator(

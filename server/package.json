@@ -15,6 +15,7 @@
     "test:e2e": "tsx --test --test-concurrency=1 \"test/e2e/*.test.ts\""
   },
   "dependencies": {
+    "cos-nodejs-sdk-v5": "^3.0.0",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
     "mysql2": "^3.12.0",

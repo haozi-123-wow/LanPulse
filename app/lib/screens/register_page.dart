@@ -14,11 +14,15 @@ class RegisterPage extends StatefulWidget {
 
 class _RegisterPageState extends State<RegisterPage> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _server =
-      TextEditingController(text: 'http://127.0.0.1:8787');
+  late final TextEditingController _server = TextEditingController(
+    text: widget.state.identity?.serverUrl ?? 'http://127.0.0.1:8787',
+  );
   final TextEditingController _secret = TextEditingController();
-  late final TextEditingController _name =
-      TextEditingController(text: _defaultName());
+  late final TextEditingController _name = TextEditingController(
+    text: (widget.state.identity?.name.isNotEmpty ?? false)
+        ? widget.state.identity!.name
+        : _defaultName(),
+  );
 
   static String _defaultName() {
     try {

@@ -11,7 +11,12 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'DEVICE_ALREADY_EXISTS'
   | 'INTERNAL_ERROR'
-  | 'DB_UNAVAILABLE';
+  | 'DB_UNAVAILABLE'
+  | 'FILE_TOO_LARGE'
+  | 'INVALID_TASK_STATE'
+  | 'TASK_NOT_FOUND'
+  | 'TASK_EXPIRED'
+  | 'COS_ERROR';
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -26,6 +31,11 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   DEVICE_ALREADY_EXISTS: 409,
   INTERNAL_ERROR: 500,
   DB_UNAVAILABLE: 503,
+  FILE_TOO_LARGE: 400,
+  INVALID_TASK_STATE: 400,
+  TASK_NOT_FOUND: 404,
+  TASK_EXPIRED: 410,
+  COS_ERROR: 502,
 };
 
 const DEFAULT_MESSAGE: Record<ErrorCode, string> = {
@@ -41,6 +51,11 @@ const DEFAULT_MESSAGE: Record<ErrorCode, string> = {
   DEVICE_ALREADY_EXISTS: 'Device already exists',
   INTERNAL_ERROR: 'Internal server error',
   DB_UNAVAILABLE: 'Database unavailable',
+  FILE_TOO_LARGE: 'File exceeds TRANSFER_MAX_FILE_SIZE',
+  INVALID_TASK_STATE: 'Task state does not allow this operation',
+  TASK_NOT_FOUND: 'Transfer task not found',
+  TASK_EXPIRED: 'Transfer task has expired',
+  COS_ERROR: 'COS operation failed',
 };
 
 export class ApiError extends Error {

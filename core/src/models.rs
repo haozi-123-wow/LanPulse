@@ -61,3 +61,29 @@ pub struct PeerDevice {
     pub status: String,
     pub updated_at: i64,
 }
+
+/// 本地传输任务（对应 SQLite transfer_tasks）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferTaskInfo {
+    pub task_id: String,
+    /// "send" | "recv"
+    pub direction: String,
+    pub peer_device_id: String,
+    pub transport: String,
+    pub file_name: String,
+    pub local_path: String,
+    pub temp_path: Option<String>,
+    /// 1 表示 Android 分享缓存文件，传完/取消后自动删除
+    pub cleanup_source: i32,
+    pub file_size: u64,
+    pub file_sha256: String,
+    pub upload_mode: String,
+    pub chunk_size: u64,
+    pub total_chunks: u32,
+    pub done_bytes: u64,
+    /// pending | running | paused | done | failed | canceled
+    pub status: String,
+    pub error_message: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}

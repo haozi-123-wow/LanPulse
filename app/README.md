@@ -1,6 +1,7 @@
-# LanPulse Flutter 客户端（Phase 1）
+# LanPulse Flutter 客户端（Phase 1 + Phase 2）
 
-最小联调客户端：首次注册引导页 + 设备列表页（在线状态 / 吊销 / 连接状态）。
+注册引导、设备列表（在线/吊销/连接状态）、文件传输页（发送/接收/进度/暂停/取消）
+以及桌面 `--send` 单实例、右键菜单安装、Android 分享接入的桥接代码。
 
 ## 前置条件
 
@@ -29,6 +30,21 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
 - 设备列表：本机信息 + 同组设备；在线状态来自 `presence_update`；吊销需二次确认；
   服务端吊销本机后显示「已吊销」并禁止重连（4003）。
 - 事件：Rust 侧以 JSON 字符串回调（`kind` 区分），`AppState` 解析后刷新 UI。
+
+## Phase 2 传输
+
+- 「传输」Tab：发起发送（选择目标设备 + 输入绝对路径）、待收任务接收、
+  进度条、暂停/继续/取消；系统分享/右键菜单带入文件时自动切到该 Tab。
+- `--send`：`lanpulse --send <file...>` 会先尝试连接已运行主进程
+  （Linux Unix Socket；Windows 回环端口，见 `lib/single_instance.dart`），
+  300ms 聚合多选文件后弹出目标设备确认。
+- 右键菜单：设备页右上角菜单可安装/卸载 Linux 四类文件管理器菜单与
+  Windows 经典右键注册表项。
+- Android：`android/app/src/main/kotlin/.../MainActivity.kt` 解析
+  `ACTION_SEND(_MULTIPLE)`，把 `content://` 流式拷贝到 `cacheDir/share_inbox/`
+  后经 `MethodChannel("lanpulse/share")` 推给 Dart。
+- Windows：`windows/` 目录为源码参考（`shell_ext`、`msix`、`share_target`），
+  需在 `flutter create --platforms=windows .` 生成的工程中接入。
 
 ## 未验证项
 

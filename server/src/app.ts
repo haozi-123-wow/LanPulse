@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { loadConfig, type AppConfig } from './config.js';
+import { assertCosConfig, loadConfig, type AppConfig } from './config.js';
 import { ApiError, errorBody } from './errors.js';
 import { createPool } from './db/pool.js';
 import { NonceCache } from './auth/nonce.js';
@@ -7,15 +7,23 @@ import { HttpAuthenticator } from './auth/http.js';
 import { WsHub } from './ws/hub.js';
 import { healthRoutes } from './routes/health.js';
 import { deviceRoutes } from './routes/devices.js';
+import { transferRoutes } from './routes/transfers.js';
+import { mockCosRoutes } from './routes/mock-cos.js';
+import { createCosProvider } from './cos/index.js';
+import { MockCosProvider } from './cos/mock.js';
+import type { CosProvider } from './cos/types.js';
 
 export interface BuildAppOptions {
   /** 覆盖环境变量配置（测试用） */
   config?: AppConfig;
   logger?: boolean | object;
+  /** 测试可注入 Mock COS（默认按配置创建） */
+  cosProvider?: CosProvider;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
+  assertCosConfig(config);
 
   const app = Fastify({
     logger:
@@ -25,8 +33,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             level: config.logLevel,
             ...(typeof options.logger === 'object' ? options.logger : {}),
           },
-    // 保留原始请求体用于签名校验（见下方 content type parser）
-    bodyLimit: 2 * 1024 * 1024,
+    // 保留原始请求体用于签名校验（见下方 content type parser）。
+    // Mock COS 会通过同一进程接收分片/单文件 PUT，需要覆盖 16MB 单传上限。
+    bodyLimit: Math.max(2 * 1024 * 1024, config.transfer.multipartThreshold + 1024 * 1024),
     disableRequestLogging: false,
   });
 
@@ -34,12 +43,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const nonces = new NonceCache(config.auth.nonceTtlMs);
   const hub = new WsHub({ config, db, nonces, log: app.log });
   const httpAuth = new HttpAuthenticator({ config, db, nonces });
+  const cosProvider = options.cosProvider ?? createCosProvider(config);
 
   app.decorate('config', config);
   app.decorate('db', db);
   app.decorate('nonces', nonces);
   app.decorate('hub', hub);
   app.decorate('httpAuth', httpAuth);
+  app.decorate('cosProvider', cosProvider);
 
   // Fastify 默认 JSON 解析会丢弃原始字节；这里保存 rawBody 再自行 JSON.parse，
   // 避免键序/空格变化导致 SHA-256 与客户端签名不一致。
@@ -87,7 +98,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   await app.register(healthRoutes);
+  // Mock 预签名 URL 指向本进程；客户端 PUT/GET 的是任意二进制，不做 JSON 解析。
+  app.addContentTypeParser(
+    ['application/octet-stream'],
+    { parseAs: 'buffer' },
+    (_req, body, done) => done(null, body),
+  );
   await app.register(deviceRoutes, { prefix: '/api/v1' });
+  await app.register(transferRoutes, { prefix: '/api/v1' });
+  if (cosProvider instanceof MockCosProvider) {
+    await app.register(mockCosRoutes, { provider: cosProvider });
+  }
 
   hub.attach(app.server);
 

@@ -11,7 +11,8 @@ dependencies:
   flutter:
     sdk: flutter
   # Rust 核心库桥接；生成代码需运行 flutter_rust_bridge_codegen generate
-  flutter_rust_bridge: ^2.3.0
+  flutter_rust_bridge: 2.13.0
+  freezed_annotation: ^2.4.4
   # 私钥仅存系统安全存储（Android Keystore / Windows DPAPI / Linux Secret Service）
   flutter_secure_storage: ^9.2.2
   path_provider: ^2.1.4
@@ -20,6 +21,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  build_runner: ^2.4.13
+  freezed: ^2.5.7
 
 flutter:
   uses-material-design: true

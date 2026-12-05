@@ -1,0 +1,192 @@
+name: Build Clients
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev libsecret-1-dev libjsoncpp-dev liblzma-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Rust core (Linux x64)
+        working-directory: core
+        run: cargo build --release
+
+      - name: Build Flutter Linux app
+        working-directory: app
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter build linux --release
+
+      - name: Bundle Rust library and package tarball
+        run: |
+          cp core/target/release/liblanpulse_core.so app/build/linux/x64/release/bundle/lib/
+          tar -czf lanpulse-linux-x64.tar.gz -C app/build/linux/x64/release/bundle .
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanpulse-linux-x64
+          path: lanpulse-linux-x64.tar.gz
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Rust core (Windows x64)
+        working-directory: core
+        run: cargo build --release
+
+      - name: Build Win11 Shell Extension DLL (best-effort)
+        working-directory: app/windows/shell_ext
+        continue-on-error: true
+        run: |
+          cmake -B build -A x64
+          cmake --build build --config Release
+
+      - name: Build Flutter Windows app
+        working-directory: app
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
+
+      - name: Bundle Rust DLL and package zip
+        shell: pwsh
+        run: |
+          $releaseDir = "app\build\windows\x64\runner\Release"
+          Copy-Item "core\target\release\lanpulse_core.dll" "$releaseDir\" -Force
+          $shellDll = "app\windows\shell_ext\build\Release\LanPulseShellExt.dll"
+          if (Test-Path $shellDll) {
+            Copy-Item $shellDll "$releaseDir\" -Force
+          }
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "lanpulse-windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanpulse-windows-x64
+          path: lanpulse-windows-x64.zip
+
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust (Android arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Rust core (Android arm64-v8a)
+        working-directory: core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release
+
+      - name: Build Flutter Android APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk ../lanpulse-android-arm64.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanpulse-android-arm64
+          path: lanpulse-android-arm64.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/lanpulse-linux-x64.tar.gz
+            dist/lanpulse-windows-x64.zip
+            dist/lanpulse-android-arm64.apk

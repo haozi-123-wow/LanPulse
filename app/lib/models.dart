@@ -1,7 +1,7 @@
-import 'dart:io';
-
 /// UI 侧领域模型：与 FRB 生成的类型解耦，避免界面直接依赖生成代码。
 library;
+
+import 'dart:io';
 
 class AppIdentity {
   const AppIdentity({

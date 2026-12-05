@@ -9,8 +9,6 @@ import 'dart:io';
 /// 端口号写入 %LOCALAPPDATA%\LanPulse\ipc-port（Dart 无原生 Named Pipe 支持，
 /// 以本地回环端口作为等价实现，见 README 的说明）。
 class SingleInstance {
-  static const _messageVersion = 1;
-
   static Future<bool> tryForward(List<String> files) async {
     if (files.isEmpty) return false;
     try {

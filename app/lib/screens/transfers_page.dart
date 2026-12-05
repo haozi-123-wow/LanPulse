@@ -114,14 +114,23 @@ class TransfersPage extends StatelessWidget {
   }
 }
 
-class _PendingShareCard extends StatelessWidget {
+class _PendingShareCard extends StatefulWidget {
   const _PendingShareCard({required this.state, required this.peers});
 
   final AppState state;
   final List<AppPeer> peers;
 
   @override
+  State<_PendingShareCard> createState() => _PendingShareCardState();
+}
+
+class _PendingShareCardState extends State<_PendingShareCard> {
+  String? _target;
+
+  @override
   Widget build(BuildContext context) {
+    final peers = widget.peers;
+    final state = widget.state;
     return Card(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: Padding(
@@ -142,7 +151,7 @@ class _PendingShareCard extends StatelessWidget {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     initialValue:
-                        peers.isEmpty ? null : peers.first.deviceId,
+                        peers.isEmpty ? null : (_target ?? peers.first.deviceId),
                     decoration: const InputDecoration(labelText: '目标设备'),
                     items: [
                       for (final peer in peers)
@@ -151,7 +160,7 @@ class _PendingShareCard extends StatelessWidget {
                           child: Text(peer.name),
                         ),
                     ],
-                    onChanged: (value) => _target = value,
+                    onChanged: (value) => setState(() => _target = value),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -162,7 +171,8 @@ class _PendingShareCard extends StatelessWidget {
                           final paths = state.pendingShareFiles
                               .map((file) => file.path)
                               .toList();
-                          await state.sendFiles(paths, _target ?? peers.first.deviceId);
+                          await state.sendFiles(
+                              paths, _target ?? peers.first.deviceId);
                           state.clearPendingShareFiles();
                         },
                   child: const Text('发送'),
@@ -174,8 +184,6 @@ class _PendingShareCard extends StatelessWidget {
       ),
     );
   }
-
-  String? _target;
 }
 
 class _TransferCard extends StatelessWidget {

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'app_state.dart';
+import '../app_state.dart';
 
 /// 首次注册引导页：服务端地址 + DEPLOY_SECRET + 设备名。
 class RegisterPage extends StatefulWidget {

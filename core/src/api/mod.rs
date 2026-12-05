@@ -134,16 +134,17 @@ pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
 /// 为让 FFI 边界保持稳定，这里回调 **JSON 字符串**（`kind` 字段区分事件类型），
 /// Dart 侧用 `jsonDecode` 解析。接入 FRB 后可改成 StreamSink，不影响事件语义。
 /// 返回后订阅在后台运行，随事件通道关闭而结束。
-pub fn subscribe_events<F>(callback: F) -> Result<(), CoreError>
-where
-    F: Fn(String) + Send + 'static,
-{
+pub fn subscribe_events(sink: crate::frb_generated::StreamSink<String>) -> Result<(), CoreError> {
     let core = instance()?;
     let mut receiver = core.subscribe();
     tokio::spawn(async move {
         loop {
             match receiver.recv().await {
-                Ok(event) => callback(event_json(&event)),
+                Ok(event) => {
+                    if sink.add(event_json(&event)).is_err() {
+                        break;
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "事件订阅处理过慢，事件被丢弃");
                 }

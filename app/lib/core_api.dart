@@ -1,19 +1,20 @@
 /// Rust 核心库桥接的唯一入口。
 ///
 /// 依赖 `flutter_rust_bridge_codegen generate` 生成的 `lib/src/rust/*`。
-/// 这一步需要 Flutter SDK；当前环境未安装，因此本文件按 FRB v2 的常规生成签名编写，
-/// 首次在装有 Flutter 的机器上生成后，如果字段/参数名有差异，只需调整本文件。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'models.dart';
 import 'src/rust/api.dart' as rust;
 import 'src/rust/frb_generated.dart' show RustLib;
+import 'src/rust/models.dart' as rust_models;
 
 class CoreApi {
   static bool _initialized = false;
+  static StreamSubscription<String>? _eventSubscription;
 
   static Future<void> ensureInitialized() async {
     if (_initialized) return;
@@ -21,7 +22,7 @@ class CoreApi {
     _initialized = true;
   }
 
-  static AppIdentity _identity(rust.IdentityInfo info) => AppIdentity(
+  static AppIdentity _identity(rust_models.IdentityInfo info) => AppIdentity(
         deviceId: info.deviceId,
         groupId: info.groupId,
         name: info.name,
@@ -29,11 +30,11 @@ class CoreApi {
         pubkey: info.pubkey,
         certFp: info.certFp,
         serverUrl: info.serverUrl,
-        rosterVersion: info.rosterVersion,
+        rosterVersion: info.rosterVersion.toInt(),
         status: info.status,
       );
 
-  static AppPeer _peer(rust.PeerDevice peer) => AppPeer(
+  static AppPeer _peer(rust_models.PeerDevice peer) => AppPeer(
         deviceId: peer.deviceId,
         name: peer.name,
         platform: peer.platform,
@@ -51,7 +52,7 @@ class CoreApi {
     required Uint8List privateKey,
   }) async {
     final info = await rust.initCore(
-      config: rust.CoreInitConfig(
+      config: rust_models.CoreInitConfig(
         dataDir: dataDir,
         serverUrl: serverUrl,
         deviceId: deviceId,
@@ -65,7 +66,7 @@ class CoreApi {
 
   static Future<AppIdentity> registerDevice(String deploySecret) async {
     final info = await rust.registerDevice(
-      request: rust.RegisterRequest(deploySecret: deploySecret),
+      request: rust_models.RegisterRequest(deploySecret: deploySecret),
     );
     return _identity(info);
   }
@@ -87,19 +88,20 @@ class CoreApi {
   static Future<void> revokeDevice(String deviceId) =>
       rust.revokeDevice(deviceId: deviceId);
 
-  static AppTransfer _transfer(rust.TransferTaskInfo task) => AppTransfer(
+  static AppTransfer _transfer(rust_models.TransferTaskInfo task) =>
+      AppTransfer(
         taskId: task.taskId,
         direction: task.direction,
         peerDeviceId: task.peerDeviceId,
         fileName: task.fileName,
-        fileSize: task.fileSize,
-        doneBytes: task.doneBytes,
+        fileSize: task.fileSize.toInt(),
+        doneBytes: task.doneBytes.toInt(),
         status: task.status,
         localPath: task.localPath,
         errorMessage: task.errorMessage,
         transport: task.transport,
         fileSha256: task.fileSha256,
-        createdAt: task.createdAt,
+        createdAt: task.createdAt.toInt(),
       );
 
   static Future<AppTransfer> sendFile({
@@ -110,7 +112,7 @@ class CoreApi {
     final task = await rust.sendFile(
       toDeviceId: toDeviceId,
       localPath: localPath,
-      cleanupSource: cleanupSource ? 1 : 0,
+      cleanupSource: cleanupSource,
     );
     return _transfer(task);
   }
@@ -144,7 +146,8 @@ class CoreApi {
 
   /// 事件以 JSON 字符串跨桥（kind 字段区分），详见 core/src/api/mod.rs。
   static void subscribe(void Function(Map<String, dynamic> event) onEvent) {
-    rust.subscribeEvents(callback: (String raw) {
+    _eventSubscription?.cancel();
+    _eventSubscription = rust.subscribeEvents().listen((String raw) {
       onEvent(parseEvent(raw));
     });
   }

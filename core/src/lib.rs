@@ -10,6 +10,7 @@ pub mod core;
 pub mod crypto;
 pub mod error;
 pub mod events;
+pub mod frb_generated;
 pub mod http_client;
 pub mod models;
 pub mod storage;

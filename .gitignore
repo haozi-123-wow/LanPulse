@@ -1,0 +1,23 @@
+# 依赖
+node_modules/
+server/dist/
+core/target/
+app/build/
+app/.dart_tool/
+app/.flutter-plugins*
+
+# 本地环境与密钥
+.env
+.env.*
+!.env.example
+*.local
+
+# 本地开发工具与数据（不属于交付物）
+.devtools/
+.data/
+*.log
+
+# 编辑器
+.idea/
+.vscode/
+.DS_Store

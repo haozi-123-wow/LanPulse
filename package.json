@@ -1,0 +1,20 @@
+{
+  "name": "lanpulse",
+  "private": true,
+  "version": "0.1.0",
+  "description": "LanPulse — Linux / Windows / Android 跨端协同工具",
+  "workspaces": [
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm --workspace server run dev",
+    "build": "npm --workspace server run build",
+    "start": "npm --workspace server run start",
+    "migrate": "npm --workspace server run migrate",
+    "test": "npm --workspace server run test",
+    "typecheck": "npm --workspace server run typecheck"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

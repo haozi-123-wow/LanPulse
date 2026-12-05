@@ -1,0 +1,25 @@
+name: lanpulse_app
+description: LanPulse Phase 1 最小联调客户端（注册引导 + 设备列表 + 吊销）。
+publish_to: "none"
+version: 0.1.0
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Rust 核心库桥接；生成代码需运行 flutter_rust_bridge_codegen generate
+  flutter_rust_bridge: ^2.3.0
+  # 私钥仅存系统安全存储（Android Keystore / Windows DPAPI / Linux Secret Service）
+  flutter_secure_storage: ^9.2.2
+  path_provider: ^2.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

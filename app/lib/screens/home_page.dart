@@ -40,7 +40,23 @@ class _HomePageState extends State<HomePage> {
       }
       return null;
     });
+    // 先注册处理器再拉取：原生侧若在注册前 push 失败会把路径留在 pendingPaths。
+    _pullInitialSharedFiles();
     widget.state.addListener(_maybeSwitchToTransfers);
+  }
+
+  Future<void> _pullInitialSharedFiles() async {
+    try {
+      final paths = await _shareChannel.invokeListMethod<String>('getInitialSharedFiles');
+      if (paths != null && paths.isNotEmpty) {
+        widget.state.enqueueShareFiles(paths, cleanupSource: true);
+        setState(() => _tab = 1);
+      }
+    } on MissingPluginException {
+      // 桌面/非 Android 平台没有这个通道方法。
+    } catch (_) {
+      // 拉取失败不影响主流程，下一次分享仍可进入。
+    }
   }
 
   @override

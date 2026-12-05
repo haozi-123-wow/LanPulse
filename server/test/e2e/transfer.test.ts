@@ -335,6 +335,35 @@ describe('Phase 2 COS 中转', () => {
     assert.equal(denied.json.error.code, 'FORBIDDEN');
   });
 
+  it('T16b 越权：接收方不能申请分片 URL 或触发合并', async () => {
+    const size = 20 * 1024 * 1024;
+    const data = await initUpload({
+      toDeviceId: B,
+      fileName: 'multipart.bin',
+      size,
+      sha: 'a'.repeat(64),
+    });
+    const parts = await signedRequest(baseUrl, {
+      method: 'POST',
+      path: `/api/v1/cos/upload/${data.task_id}/parts`,
+      body: { part_numbers: [1] },
+      deviceId: B,
+      keys: keysB,
+    });
+    assert.equal(parts.status, 403);
+    assert.equal(parts.json.error.code, 'FORBIDDEN');
+
+    const completed = await signedRequest(baseUrl, {
+      method: 'POST',
+      path: `/api/v1/cos/upload/${data.task_id}/complete`,
+      body: { parts: [] },
+      deviceId: B,
+      keys: keysB,
+    });
+    assert.equal(completed.status, 403);
+    assert.equal(completed.json.error.code, 'FORBIDDEN');
+  });
+
   it('T17 超限：超过 TRANSFER_MAX_FILE_SIZE 在 init 阶段拦截', async () => {
     const res = await signedRequest(baseUrl, {
       method: 'POST',

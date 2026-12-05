@@ -57,10 +57,10 @@ DELETE /api/v1/cos/tasks/{task_id}
 | 项目 | 命令 | 结果 |
 | --- | --- | --- |
 | 服务端类型检查 | `cd server && npm run typecheck` | 通过 |
-| 服务端完整 E2E | `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **27/27 通过**（Phase 1 20 + Phase 2 7） |
-| Phase 2 服务端用例 | `npm run test:e2e -- transfer` | T9/T10/T13/T14/T16/T17/T18 通过 |
-| Rust 单元测试 | `cd core && cargo test --lib` | **5/5 通过** |
-| Rust 传输集成测试 | `cargo test --test transfer_server -- --ignored` | **1/1 通过**（离线小文件 + 20MB 分片 + 取消，约 18s） |
+| 服务端完整 E2E | `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **28/28 通过**（Phase 1 20 + Phase 2 8） |
+| Phase 2 服务端用例 | `npm run test:e2e -- transfer` | T9/T10/T13/T14/T16/T16b/T17/T18 通过 |
+| Rust 单元测试 | `cd core && cargo test --lib` | **6/6 通过** |
+| Rust 传输集成测试 | `cargo test --test transfer_server -- --ignored` | **1/1 通过**（离线小文件 + 20MB 分片 + 取消，约 15s） |
 | Rust Phase 1 集成测试 | `cargo test --test integration_server -- --ignored --test-threads=1` | 4/4 通过（须串行，避免共享测试库事务互相竞争） |
 | 编译 | `cargo build --all-targets` | 无警告 |
 
@@ -72,6 +72,7 @@ DELETE /api/v1/cos/tasks/{task_id}
 - **T13** 接收方离线，上线后 `GET /cos/tasks` 拉到 ready 任务。
 - **T14** 取消上传：服务端 abort、清理 COS、向对端推 `file_cancel`。
 - **T16** 越权：同组 C 也不能下载 A→B 的任务（403）。
+- **T16b** 越权：接收方 B 不能对 A→B 的任务申请分片 URL 或触发合并（403）。
 - **T17** 超过 `TRANSFER_MAX_FILE_SIZE` 在 init 阶段拦截。
 - **T18** 未完成不能下载；删除幂等。
 
@@ -79,6 +80,20 @@ Rust 传输集成测试（`core/tests/transfer_server.rs`）实际覆盖了
 「A 离线发送小文件 → B 上线拉取并接收校验」「在线 20MB 分片上传 + 接收方
 下载校验 SHA-256」「18MB 任务取消后状态为 canceled」三条路径，服务端使用
 Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
+
+### 3.1 实测问题修复记录
+
+| 级别 | 问题 | 修复 |
+| --- | --- | --- |
+| P0 | 真实 COS 方法取出后丢失 `this`，运行时 `TypeError` | `fn.call(this.cos, …)` 调用 SDK 方法 |
+| P0 | `/parts`、`/complete` 只校验同组，接收方/同组设备可越权 | 新增 `requireSender()`，仅 `from_device_id` 可操作；T16b 回归 |
+| P1 | 暂停中取消任务永远醒不来，不 abort、句柄泄漏 | `TaskControl::signal_cancel()`：先写取消标记、解除暂停、唤醒等待；带单元测试 |
+| P1 | 接收方取消下载不 abort、不删 `.part`，云端残留且会再次出现 | `downloader` 取消分支删除临时文件并调用 `transfer_abort` |
+| P1 | 收到对端 `file_cancel` 只改数据库，后台仍继续跑 | `on_file_cancel` 先 `signal_cancel` 打断后台上传/下载 |
+| P1 | 真实 COS 合并分片未按 PartNumber 升序，可能失败 | `parseParts()` 返回前 `sort((a,b)=>a.part_number-b.part_number)` |
+| P1 | Thunar 菜单覆盖用户 `uca.xml`，卸载直接删文件；命令写死 `lanpulse` | 用带标记的 `<action>` 合并/只删本段；所有 Linux 命令改用 `Platform.resolvedExecutable` |
+| P1 | Win11 COM 扩展写 Named Pipe，与 Flutter 回环端口不一致；`GetIcon(nullptr)` 取到 explorer 图标 | COM 统一启动 DLL 同目录的 `lanpulse.exe --send`，由 exe 转发；图标用同一路径 |
+| P1 | Android 冷启动分享早于 Dart 注册回调而丢失 | 原生缓存 `pendingPaths`，Dart 初始化后主动 `getInitialSharedFiles` 拉取 |
 
 ## 4. 关键实现说明
 
@@ -109,7 +124,7 @@ Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
 | Flutter UI | 缺少 Flutter SDK / GTK 工具链，`flutter analyze`、`flutter build` 与 FRB codegen 均未执行 |
 | Android 原生 | Manifest 与 `MainActivity.kt` 为源码交付，未在设备/模拟器构建验证 |
 | Windows 集成 | COM DLL、MSIX、ShareTarget、注册表脚本未在 Windows 上编译/安装验证 |
-| 单实例 IPC | Linux 使用 Unix Domain Socket；Windows 用 127.0.0.1 回环端口（Dart 无原生 Named Pipe），端口写入 `%LOCALAPPDATA%\LanPulse\ipc-port`，与设计的 Named Pipe 不同 |
+| 单实例 IPC | Linux 使用 Unix Domain Socket；Windows 用 127.0.0.1 回环端口（Dart 无原生 Named Pipe），端口写入 `%LOCALAPPDATA%\LanPulse\ipc-port`，与设计的 Named Pipe 不同；COM 扩展已统一拉起同目录 exe，由 exe 负责转发 |
 | 桌面右键菜单 | Linux 写入四类文件管理器配置；Windows 经典菜单用 `reg add`；均需在目标桌面实机验证 |
 | 系统代理 | 为保证局域网/COS 直连，客户端忽略系统代理；需要代理出网的环境需另行配置 |
 | T19–T22 | 设计中的断点续传强杀、磁盘不足、SHA 篡改、三端右键实测未全部自动化；断点恢复逻辑有实现但未在 CI 中制造进程中断 |

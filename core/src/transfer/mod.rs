@@ -48,6 +48,15 @@ impl TaskControl {
             self.notify.notified().await;
         }
     }
+
+    /// 取消并唤醒暂停中的任务：只发 cancel 信号而不解除暂停，会让
+    /// wait_if_paused 永远等不到通知，abort 与临时文件清理都不会发生。
+    pub(crate) fn signal_cancel(&self) {
+        // 先落取消标记再唤醒，避免被唤醒的任务在 send 之前读取到 false。
+        self.cancel_tx.send_replace(true);
+        self.paused.store(false, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
 }
 
 /// 250ms 节流的进度上报器（同时把 done_bytes 周期写入 SQLite）。
@@ -425,6 +434,14 @@ impl TransferManager {
         Ok(())
     }
 
+    /// 唤醒并终止正在运行的后台任务；暂停中的任务必须先解除暂停，
+    /// 否则 wait_if_paused 永远等不到通知，abort/清理都不会执行。
+    fn signal_cancel(&self, task_id: &str) {
+        if let Some(control) = self.control(task_id) {
+            control.signal_cancel();
+        }
+    }
+
     pub async fn cancel(self: &Arc<Self>, task_id: &str) -> Result<(), CoreError> {
         let task = self
             .storage()
@@ -435,7 +452,7 @@ impl TransferManager {
         }
         let control = self.control(task_id);
         if let Some(control) = &control {
-            let _ = control.cancel_tx.send(true);
+            control.signal_cancel();
         } else {
             let api = Arc::clone(&self.api);
             let id = task_id.to_string();
@@ -526,6 +543,8 @@ impl TransferManager {
 
     pub fn on_file_cancel(&self, payload: &Value) {
         if let Some(task_id) = payload["task_id"].as_str() {
+            // 对端取消时要真正打断后台上传/下载，否则任务会继续跑完并浪费流量。
+            self.signal_cancel(task_id);
             let done = self
                 .storage()
                 .get_transfer_task(task_id)
@@ -573,4 +592,33 @@ pub(crate) fn read_range(path: &Path, offset: u64, length: u64) -> Result<Vec<u8
     let mut buffer = vec![0u8; length as usize];
     file.read_exact(&mut buffer)?;
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn signal_cancel_wakes_paused_task() {
+        let control = Arc::new(TaskControl {
+            paused: AtomicBool::new(true),
+            notify: Notify::new(),
+            cancel_tx: watch::channel(false).0,
+        });
+        let waiter = {
+            let control = Arc::clone(&control);
+            tokio::spawn(async move {
+                control.wait_if_paused().await;
+                control.is_cancelled()
+            })
+        };
+        // 确保 waiter 已进入 paused 等待。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        control.signal_cancel();
+        let cancelled = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("暂停中的任务未被取消唤醒")
+            .expect("等待任务 panic");
+        assert!(cancelled, "唤醒后应看到取消标记");
+    }
 }

@@ -28,7 +28,7 @@ MYSQL_DATABASE=lanpulse_test npm run migrate
 TEST_MYSQL_DATABASE=lanpulse_test npm test
 ```
 
-`npm test` 覆盖设计文档验收 T1–T8、心跳超时广播回归 T9，以及 Phase 2 的 7 个 COS 用例（共 27 个）：
+`npm test` 覆盖设计文档验收 T1–T8、心跳超时广播回归 T9，以及 Phase 2 的 8 个 COS 用例（共 28 个）：
 
 | 用例 | 断言 |
 | --- | --- |
@@ -91,6 +91,7 @@ WSS 鉴权、Envelope 投递、吊销踢下线、吊销后拒绝同步、旧名�
   Mock COS（与真实 COS 相同的 HTTP/Range/ETag 语义）。
 - Flutter UI、Android/Windows 原生集成、COM DLL/MSIX 未编译验证（环境无 Flutter/Windows SDK）。
 - Windows 单实例使用回环端口而非设计中的 Named Pipe；Linux 使用 Unix Socket。
+- Linux 右键菜单安装 Thunar 动作时只合并/删除 LanPulse 自己的 `<action>`，不会覆盖用户已有配置。
 - 断点续传与磁盘不足等 T19–T22 场景有实现但未全部自动化。
 
 ## Phase 1 已知限制与偏差

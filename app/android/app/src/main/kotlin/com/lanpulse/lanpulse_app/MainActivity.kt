@@ -27,8 +27,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-        flushPending()
+        val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        channel = methodChannel
+        // 冷启动时 Dart 尚未注册回调，不能直接 push；由 Dart 初始化完成后主动拉取。
+        methodChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialSharedFiles" -> {
+                    val batch = pendingPaths.toList()
+                    pendingPaths.clear()
+                    result.success(batch)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,8 +111,13 @@ class MainActivity : FlutterActivity() {
             mapOf("paths" to paths, "cleanupSource" to true),
             object : MethodChannel.Result {
                 override fun success(result: Any?) = Unit
-                override fun error(code: String, message: String?, details: Any?) = Unit
-                override fun notImplemented() = Unit
+                override fun error(code: String, message: String?, details: Any?) {
+                    pendingPaths.addAll(paths)
+                }
+                override fun notImplemented() {
+                    // Dart 侧尚未注册处理器：留在队列里，等它主动拉取。
+                    pendingPaths.addAll(paths)
+                }
             },
         )
     }

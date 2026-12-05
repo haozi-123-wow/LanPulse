@@ -33,6 +33,14 @@ pub(crate) async fn run(manager: Arc<TransferManager>, task_id: String, control:
             );
         }
         Err(CoreError::Cancelled) => {
+            // 接收方取消：删除 .part 并通知服务端 abort（同时删除 COS 对象、告知发送方），
+            // 否则云端残留文件，下次上线还会重新收到 file_offer。
+            if let Some(temp) = task.as_ref().and_then(|t| t.temp_path.clone()) {
+                let _ = tokio::fs::remove_file(&temp).await;
+            }
+            if let Err(error) = manager.api.transfer_abort(&task_id).await {
+                tracing::warn!(%error, "取消下载时服务端 abort 失败");
+            }
             let done = task.as_ref().map(|t| t.done_bytes).unwrap_or(0);
             let _ = manager.update_state(&task_id, "canceled", done, Some("已取消"));
         }

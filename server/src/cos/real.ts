@@ -46,7 +46,8 @@ export class RealCosProvider implements CosProvider {
         reject(new Error(`COS SDK 不支持方法 ${method}`));
         return;
       }
-      fn({ Bucket: this.config.cos.bucket, Region: this.config.cos.region, ...params },
+      // 必须用 call 绑定 cos 实例：SDK 方法内部依赖 this.options。
+      fn.call(this.cos, { Bucket: this.config.cos.bucket, Region: this.config.cos.region, ...params },
         (err, data) => {
           if (err) {
             reject(err);

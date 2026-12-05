@@ -41,6 +41,13 @@ function assertNotExpired(task: TransferTaskRow, now: number): void {
   if (isExpired(task, now)) throw new ApiError('TASK_EXPIRED');
 }
 
+function requireSender(task: TransferTaskRow, device: DeviceRow): void {
+  if (task.from_device_id !== device.device_id) {
+    // 接收方或同组其他设备都不能申请分片 URL / 触发合并。
+    throw new ApiError('FORBIDDEN');
+  }
+}
+
 async function loadTaskFor(
   req: FastifyRequest,
   taskId: string,
@@ -162,7 +169,8 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
 
   app.post('/cos/upload/:task_id/parts', auth, async (req, reply) => {
     const { task_id: taskId } = req.params as { task_id: string };
-    const { task } = await loadTaskFor(req, taskId);
+    const { task, device } = await loadTaskFor(req, taskId);
+    requireSender(task, device);
     assertNotExpired(task, Date.now());
     if (task.upload_mode !== 'multipart') throw new ApiError('INVALID_TASK_STATE');
     if (task.status !== 'init' && task.status !== 'uploading') {
@@ -214,7 +222,8 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
 
   app.post('/cos/upload/:task_id/complete', auth, async (req, reply) => {
     const { task_id: taskId } = req.params as { task_id: string };
-    const { task } = await loadTaskFor(req, taskId);
+    const { task, device } = await loadTaskFor(req, taskId);
+    requireSender(task, device);
     assertNotExpired(task, Date.now());
     if (task.status !== 'init' && task.status !== 'uploading') {
       throw new ApiError('INVALID_TASK_STATE');
@@ -381,7 +390,8 @@ function parseParts(raw: unknown[], totalParts: number): MultipartPart[] {
     seen.add(partNumber);
     parts.push({ part_number: partNumber, etag });
   }
-  return parts;
+  // 腾讯云 CompleteMultipartUpload 要求 Parts 严格按 PartNumber 升序。
+  return parts.sort((a, b) => a.part_number - b.part_number);
 }
 
 function notifyPeer(

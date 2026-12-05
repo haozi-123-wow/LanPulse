@@ -14,6 +14,24 @@
 static const CLSID CLSID_LanPulseSend =
     {0x6f1c2a70, 0x9d31, 0x4c22, {0x9a, 0x8e, 0x51, 0x7b, 0x2f, 0x10, 0x44, 0x01}};
 static const wchar_t* kTitle = L"通过 LanPulse 发送";
+static HINSTANCE g_module = nullptr;
+
+// COM DLL 由 explorer.exe 加载，必须用 DLL 自身模块句柄定位同目录的 lanpulse.exe；
+// 用 GetModuleFileNameW(nullptr, ...) 拿到的是 explorer.exe。
+static std::wstring LauncherPath() {
+  wchar_t path[MAX_PATH] = {0};
+  if (g_module == nullptr || GetModuleFileNameW(g_module, path, MAX_PATH) == 0) {
+    return L"lanpulse.exe";
+  }
+  std::wstring exe(path);
+  const size_t slash = exe.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return L"lanpulse.exe";
+  const std::wstring candidate = exe.substr(0, slash + 1) + L"lanpulse.exe";
+  // 打包布局中 exe 未必与 COM DLL 同目录；不存在时退回 PATH 查找。
+  return GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES
+             ? L"lanpulse.exe"
+             : candidate;
+}
 
 class LanPulseSendCommand : public IExplorerCommand {
  public:
@@ -39,9 +57,7 @@ class LanPulseSendCommand : public IExplorerCommand {
     return SHStrDupW(kTitle, name);
   }
   IFACEMETHODIMP GetIcon(IShellItemArray*, LPWSTR* icon) override {
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return SHStrDupW(path, icon);
+    return SHStrDupW(LauncherPath().c_str(), icon);
   }
   IFACEMETHODIMP GetToolTip(IShellItemArray*, LPWSTR* tip) override {
     return SHStrDupW(L"发送到同组的其他设备", tip);
@@ -77,29 +93,17 @@ class LanPulseSendCommand : public IExplorerCommand {
       item->Release();
     }
     if (paths.empty()) return S_FALSE;
-    // 通过 Named Pipe 转交给已运行主进程；失败则由主程序冷启动接管。
-    HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\LanPulseSingleInstance",
-                              GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (pipe != INVALID_HANDLE_VALUE) {
-      std::string message;
-      for (const auto& path : paths) {
-        char utf8[MAX_PATH * 4] = {0};
-        WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8, sizeof(utf8), nullptr, nullptr);
-        if (!message.empty()) message += "\n";
-        message += utf8;
-      }
-      DWORD written = 0;
-      WriteFile(pipe, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
-      CloseHandle(pipe);
-    } else {
-      std::wstring command = L"lanpulse.exe --send";
-      for (const auto& path : paths) command += L" \"" + path + L"\"";
-      STARTUPINFOW si{sizeof(si)};
-      PROCESS_INFORMATION pi{};
-      CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
-      if (pi.hProcess) CloseHandle(pi.hProcess);
-      if (pi.hThread) CloseHandle(pi.hThread);
+    // 与 single_instance.dart 保持一致：直接启动同目录的 lanpulse.exe --send，
+    // 由它通过 127.0.0.1 回环端口把路径转发给已运行的主进程。
+    std::wstring command = L"\"" + LauncherPath() + L"\" --send";
+    for (const auto& path : paths) command += L" \"" + path + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+      return HRESULT_FROM_WIN32(GetLastError());
     }
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    if (pi.hThread) CloseHandle(pi.hThread);
     return S_OK;
   }
 
@@ -131,6 +135,11 @@ class ClassFactory : public IClassFactory {
   }
   IFACEMETHODIMP LockServer(BOOL) override { return S_OK; }
 };
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH) g_module = module;
+  return TRUE;
+}
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
   if (clsid != CLSID_LanPulseSend) return CLASS_E_CLASSNOTAVAILABLE;

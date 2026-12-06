@@ -8,7 +8,9 @@ import 'package:path_provider/path_provider.dart';
 
 import 'core_api.dart';
 import 'models.dart';
+import 'notification_service.dart';
 import 'secure_store.dart';
+import 'settings.dart';
 
 /// 应用级状态：身份、名册、在线集合、连接状态。
 class AppState extends ChangeNotifier {
@@ -27,8 +29,15 @@ class AppState extends ChangeNotifier {
   bool busy = false;
   bool bootstrapped = false;
 
+  AppSettings settings = const AppSettings();
+  SettingsStore? _settingsStore;
+
   bool _listening = false;
   bool _refuseReconnect = false;
+
+  /// 已通知过的任务状态，避免同一事件刷屏。
+  final Set<String> _notifiedStates = <String>{};
+  final Set<String> _downloadStarted = <String>{};
 
   bool get registered => identity?.isActive ?? false;
   bool get revoked => connection == 'revoked';
@@ -53,6 +62,10 @@ class AppState extends ChangeNotifier {
   /// 启动时恢复已有身份（私钥来自系统安全存储）。
   Future<void> bootstrap() async {
     try {
+      _settingsStore = SettingsStore(await _dataDir());
+      settings = await _settingsStore!.load();
+      NotificationService.enabled = settings.notificationsEnabled;
+      await NotificationService.requestPermission();
       final stored = await _store.read();
       if (stored == null) {
         return;
@@ -142,6 +155,104 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 修改服务端地址：保留本机私钥与设备 ID，切换到新地址后重建 WSS。
+  ///
+  /// 同一服务器只更换域名时可以留空 [deploySecret]；换到新服务器时填写部署密钥。
+  /// 若目标服务器已经登记过本机，注册返回 DEVICE_ALREADY_EXISTS，视为成功。
+  /// 返回错误文本；成功返回 null。
+  Future<String?> changeServer({
+    required String serverUrl,
+    required String deploySecret,
+  }) async {
+    if (busy) return '正在处理，请稍候';
+    final text = serverUrl.trim();
+    final uri = Uri.tryParse(text);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return '请填写 http:// 或 https:// 开头的完整地址';
+    }
+    final normalized = text.replaceAll(RegExp(r'/+$'), '');
+    final stored = await _store.read();
+    if (stored == null) return '本机尚未注册，无法修改服务器地址';
+
+    busy = true;
+    lastError = null;
+    notifyListeners();
+    try {
+      await CoreApi.disconnectWs();
+      _online.clear();
+      identity = await CoreApi.initCore(
+        dataDir: await _dataDir(),
+        serverUrl: normalized,
+        deviceId: stored.deviceId,
+        name: stored.name,
+        platform: platform,
+        privateKey: stored.privateKey,
+      );
+      _listening = false;
+      _listen();
+
+      final secret = deploySecret.trim();
+      if (secret.isNotEmpty) {
+        try {
+          identity = await CoreApi.registerDevice(secret);
+        } catch (error) {
+          if (!'$error'.toUpperCase().contains('DEVICE_ALREADY_EXISTS')) {
+            rethrow;
+          }
+          identity = await CoreApi.fetchIdentity();
+        }
+      } else {
+        // 未提供密钥时，要求目标服务器已经认识本机（同服务器换域名场景）。
+        await CoreApi.syncRoster();
+        identity = await CoreApi.fetchIdentity();
+      }
+
+      await _store.write(StoredIdentity(
+        privateKey: stored.privateKey,
+        deviceId: stored.deviceId,
+        serverUrl: normalized,
+        name: stored.name,
+      ));
+      _refuseReconnect = false;
+      await CoreApi.connectWs();
+      await refresh();
+      identity = await CoreApi.fetchIdentity();
+      if (identity?.status == 'revoked' || connection == 'revoked') {
+        connection = 'revoked';
+        _refuseReconnect = true;
+        lastError = '目标服务器已将本机吊销';
+        return lastError;
+      }
+      lastError = null;
+      return null;
+    } catch (error) {
+      lastError = '$error';
+      // 失败时切回原地址，避免把不可用的地址留在安全存储里。
+      try {
+        identity = await CoreApi.initCore(
+          dataDir: await _dataDir(),
+          serverUrl: stored.serverUrl,
+          deviceId: stored.deviceId,
+          name: stored.name,
+          platform: platform,
+          privateKey: stored.privateKey,
+        );
+        _listening = false;
+        _listen();
+        await CoreApi.connectWs();
+        await refresh();
+      } catch (_) {
+        // 恢复失败时保留错误信息，用户仍可在注册页重新配置。
+      }
+      return lastError;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   void _listen() {
     if (_listening) return;
     _listening = true;
@@ -192,7 +303,21 @@ class AppState extends ChangeNotifier {
       case 'transfer_offered':
         final raw = event['task'];
         if (raw is Map) {
-          _upsertTransfer(AppTransfer.fromJson(Map<String, dynamic>.from(raw)));
+          final task = AppTransfer.fromJson(Map<String, dynamic>.from(raw));
+          _upsertTransfer(task);
+          final autoAccept =
+              task.incoming && settings.shouldAutoAccept(task.peerDeviceId);
+          final peerName = _peerName(task.peerDeviceId);
+          _notify(
+            '收到文件',
+            autoAccept
+                ? '已自动接收 ${task.fileName}（来自 $peerName）'
+                : '$peerName 发来 ${task.fileName}，打开 LanPulse 确认接收',
+          );
+          if (autoAccept) {
+            _downloadStarted.add(task.taskId);
+            acceptTransfer(task.taskId);
+          }
         }
         break;
       case 'transfer_progress':
@@ -205,20 +330,65 @@ class AppState extends ChangeNotifier {
                     )
                   : task)
               .toList(growable: false);
+          final task = _findTransfer(taskId);
+          if (task != null &&
+              task.incoming &&
+              _downloadStarted.add(taskId)) {
+            _notify('正在接收', task.fileName);
+          }
         }
         break;
       case 'transfer_state_changed':
         final taskId = event['task_id'] as String?;
         if (taskId != null) {
+          final previous = _findTransfer(taskId);
+          final status = event['status'] as String?;
           transfers = transfers
               .map((task) => task.taskId == taskId
                   ? task.copyWith(
-                      status: event['status'] as String?,
+                      status: status,
                       localPath: event['local_path'] as String?,
                       errorMessage: event['error_message'] as String?,
                     )
                   : task)
               .toList(growable: false);
+          final task = _findTransfer(taskId);
+          if (task != null && status != null && previous?.status != status) {
+            final key = '$taskId:$status';
+            if (_notifiedStates.add(key)) {
+              if (status == 'done') {
+                _notify(
+                  task.incoming ? '接收完成' : '发送成功',
+                  task.incoming
+                      ? '已保存 ${task.fileName}'
+                      : '${task.fileName} 已发送，等待对方接收',
+                );
+                _downloadStarted.remove(taskId);
+              } else if (status == 'failed') {
+                _notify(
+                  task.incoming ? '接收失败' : '发送失败',
+                  '${task.fileName}：${task.errorMessage ?? '未知错误'}',
+                );
+                _downloadStarted.remove(taskId);
+              } else if (status == 'canceled') {
+                _downloadStarted.remove(taskId);
+              }
+            }
+          }
+        }
+        break;
+      case 'peer_message_received':
+        final msgType = event['msg_type'] as String?;
+        final payload = event['payload'];
+        final map = payload is Map
+            ? Map<String, dynamic>.from(payload)
+            : const <String, dynamic>{};
+        final taskId = map['task_id'] as String?;
+        final task = taskId == null ? null : _findTransfer(taskId);
+        if (msgType == 'file_accepted') {
+          _notify('对方同意接收', task?.fileName ?? '文件');
+        } else if (msgType == 'file_completed') {
+          _notify('对方已接收', task?.fileName ?? '文件');
         }
         break;
       case 'device_revoked':
@@ -239,6 +409,59 @@ class AppState extends ChangeNotifier {
         break;
     }
     notifyListeners();
+  }
+
+  AppTransfer? _findTransfer(String taskId) {
+    for (final task in transfers) {
+      if (task.taskId == taskId) return task;
+    }
+    return null;
+  }
+
+  String _peerName(String deviceId) {
+    for (final peer in peers) {
+      if (peer.deviceId == deviceId) return peer.name;
+    }
+    return deviceId;
+  }
+
+  void _notify(String title, String body) {
+    if (!settings.notificationsEnabled) return;
+    unawaited(NotificationService.show(title, body));
+  }
+
+  /// 设置变更后写盘并通知界面。
+  Future<void> updateSettings(AppSettings next) async {
+    settings = next;
+    NotificationService.enabled = next.notificationsEnabled;
+    notifyListeners();
+    await _settingsStore?.save(next);
+  }
+
+  Future<void> setDefaultSendDevice(String? deviceId) async {
+    await updateSettings(
+      deviceId == null
+          ? settings.copyWith(clearDefaultSendDevice: true)
+          : settings.copyWith(defaultSendDeviceId: deviceId),
+    );
+  }
+
+  Future<void> setAutoAcceptAll(bool enabled) async {
+    await updateSettings(settings.copyWith(autoAcceptAll: enabled));
+  }
+
+  Future<void> setAutoAcceptPeer(String deviceId, bool enabled) async {
+    final next = [...settings.autoAcceptPeers];
+    if (enabled) {
+      if (!next.contains(deviceId)) next.add(deviceId);
+    } else {
+      next.remove(deviceId);
+    }
+    await updateSettings(settings.copyWith(autoAcceptPeers: next));
+  }
+
+  Future<void> setNotificationsEnabled(bool enabled) async {
+    await updateSettings(settings.copyWith(notificationsEnabled: enabled));
   }
 
   /// 读取本地传输任务（登录/切页时刷新）。
@@ -266,12 +489,13 @@ class AppState extends ChangeNotifier {
     return dir.path;
   }
 
-  /// 发送一批文件（桌面右键/Android 分享可一次多个）。
-  Future<void> sendFiles(
+  /// 发送一批文件（桌面右键/Android 分享可一次多个），返回创建的任务。
+  Future<List<AppTransfer>> sendFiles(
     List<String> paths,
     String toDeviceId, {
     bool cleanupSource = false,
   }) async {
+    final created = <AppTransfer>[];
     for (final path in paths) {
       try {
         final task = await CoreApi.sendFile(
@@ -280,11 +504,16 @@ class AppState extends ChangeNotifier {
           cleanupSource: cleanupSource,
         );
         _upsertTransfer(task);
+        created.add(task);
       } catch (error) {
         lastError = '$error';
       }
     }
+    if (created.isNotEmpty) {
+      _notify('开始发送', '${created.length} 个文件');
+    }
     notifyListeners();
+    return created;
   }
 
   Future<void> acceptTransfer(String taskId) async {

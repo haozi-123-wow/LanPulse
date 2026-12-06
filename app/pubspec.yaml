@@ -16,6 +16,7 @@ dependencies:
   # 私钥仅存系统安全存储（Android Keystore / Windows DPAPI / Linux Secret Service）
   flutter_secure_storage: ^9.2.2
   path_provider: ^2.1.4
+  window_manager: ^0.4.3
 
 dev_dependencies:
   flutter_test:

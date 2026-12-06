@@ -19,6 +19,9 @@ import { wrapCosError } from '../cos/real.js';
 const TASK_OFFER_TTL_MS = 86_400_000;
 const MAX_PARTS_PER_REQUEST = 50;
 
+/** 每个任务只通知发送方一次「对方同意接收」；续传不会重复打扰。 */
+const acceptedNotified = new Set<string>();
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -332,6 +335,13 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
     if (task.status !== 'ready') throw new ApiError('INVALID_TASK_STATE');
     try {
       const presigned = await provider.presignGet(task.cos_key, config.transfer.signExpiresSec);
+      if (!acceptedNotified.has(taskId)) {
+        acceptedNotified.add(taskId);
+        req.server.hub.notifyDevice(task.from_device_id, 'file_accepted', {
+          task_id: taskId,
+          file_name: task.file_name,
+        }, TASK_OFFER_TTL_MS);
+      }
       return reply.send({
         ok: true,
         data: {

@@ -150,6 +150,10 @@ describe('Phase 2 COS 中转', () => {
     });
     assert.equal(download.status, 200, JSON.stringify(download.body));
     assert.equal(download.json.data.file_sha256, sha256Hex(payload));
+    const accepted = await wsA.waitFor(
+      (frame) => frame.type === 'file_accepted' && frame.payload?.task_id === data.task_id,
+    );
+    assert.equal(accepted.payload.file_name, '秘密 报告.pdf');
 
     const ranged = await fetch(download.json.data.get_url, {
       headers: { Range: 'bytes=0-1023' },

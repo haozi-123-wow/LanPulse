@@ -11,20 +11,33 @@ import 'dart:io';
 class SingleInstance {
   static Future<bool> tryForward(List<String> files) async {
     if (files.isEmpty) return false;
-    try {
-      if (Platform.isLinux) {
-        final socketPath = await _linuxSocketPath();
-        final socket = await Socket.connect(
-          InternetAddress(socketPath, type: InternetAddressType.unix),
-          0,
-          timeout: const Duration(milliseconds: 300),
-        );
-        socket.write(jsonEncode({'files': files}));
-        await socket.flush();
-        await socket.close();
-        return true;
+    final payload = jsonEncode({'files': files});
+
+    if (Platform.isLinux) {
+      final candidates = <String>[
+        if (_activeLinuxSocket != null) _activeLinuxSocket!,
+        ..._linuxSocketPaths(),
+      ];
+      for (final socketPath in candidates.toSet()) {
+        try {
+          final socket = await Socket.connect(
+            InternetAddress(socketPath, type: InternetAddressType.unix),
+            0,
+            timeout: const Duration(milliseconds: 300),
+          );
+          socket.write(payload);
+          await socket.flush();
+          await socket.close();
+          return true;
+        } catch (_) {
+          // 尝试下一个候选路径。
+        }
       }
-      if (Platform.isWindows) {
+      return false;
+    }
+
+    if (Platform.isWindows) {
+      try {
         final port = await _readWindowsPort();
         if (port == null) return false;
         final socket = await Socket.connect(
@@ -32,13 +45,13 @@ class SingleInstance {
           port,
           timeout: const Duration(milliseconds: 300),
         );
-        socket.write(jsonEncode({'files': files}));
+        socket.write(payload);
         await socket.flush();
         await socket.close();
         return true;
+      } catch (_) {
+        return false;
       }
-    } catch (_) {
-      // 没有主进程：走冷启动路径。
     }
     return false;
   }
@@ -61,17 +74,31 @@ class SingleInstance {
     }
 
     if (Platform.isLinux) {
-      final socketPath = await _linuxSocketPath();
-      final file = File(socketPath);
-      if (file.existsSync()) file.deleteSync();
-      final server = await ServerSocket.bind(
-        InternetAddress(socketPath, type: InternetAddressType.unix),
-        0,
-      );
-      // Unix socket 文件权限由 umask 决定，显式收紧到 0600。
-      Process.runSync('chmod', ['600', socketPath]);
-      server.listen((socket) => _readSocket(socket, accept));
-      return server;
+      Object? lastError;
+      for (final socketPath in _linuxSocketPaths()) {
+        try {
+          final file = File(socketPath);
+          if (file.existsSync()) {
+            try {
+              file.deleteSync();
+            } catch (_) {
+              // 目录只读（例如容器里的 /run/user）时换下一个候选路径。
+            }
+          }
+          final server = await ServerSocket.bind(
+            InternetAddress(socketPath, type: InternetAddressType.unix),
+            0,
+          );
+          _activeLinuxSocket = socketPath;
+          // Unix socket 文件权限由 umask 决定，显式收紧到 0600。
+          Process.runSync('chmod', ['600', socketPath]);
+          server.listen((socket) => _readSocket(socket, accept));
+          return server;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw StateError('无法创建单实例 IPC 套接字：$lastError');
     }
 
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
@@ -104,11 +131,16 @@ class SingleInstance {
     );
   }
 
-  static Future<String> _linuxSocketPath() async {
+  static String? _activeLinuxSocket;
+
+  static List<String> _linuxSocketPaths() {
     final runtime = Platform.environment['XDG_RUNTIME_DIR'];
     final uid = _uid();
-    final dir = runtime == null || runtime.isEmpty ? '/tmp' : runtime;
-    return '$dir/lanpulse${runtime == null || runtime.isEmpty ? '-$uid' : ''}.sock';
+    final primary = runtime == null || runtime.isEmpty
+        ? '/tmp/lanpulse-$uid.sock'
+        : '$runtime/lanpulse.sock';
+    final fallback = '/tmp/lanpulse-$uid.sock';
+    return <String>[primary, fallback];
   }
 
   static String _uid() {

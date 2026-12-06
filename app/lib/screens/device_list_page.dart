@@ -56,6 +56,162 @@ class DeviceListPage extends StatelessWidget {
     }
   }
 
+  Future<void> _changeServer(BuildContext context) async {
+    final server = TextEditingController(text: state.identity?.serverUrl ?? '');
+    final secret = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('服务器地址'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('保存后会断开当前连接，并用同一设备身份连接新地址。'),
+            TextField(
+              controller: server,
+              decoration: const InputDecoration(
+                labelText: '服务端地址',
+                hintText: 'https://lanpulse.example.com',
+                prefixIcon: Icon(Icons.dns_outlined),
+              ),
+              keyboardType: TextInputType.url,
+            ),
+            TextField(
+              controller: secret,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'DEPLOY_SECRET（可选）',
+                helperText: '仅换域名可留空；换新服务器需填写',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final serverText = server.text;
+    final secretText = secret.text;
+    server.dispose();
+    secret.dispose();
+    if (confirmed != true) return;
+    final error = await state.changeServer(
+      serverUrl: serverText,
+      deploySecret: secretText,
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(error == null ? '服务器地址已更新' : '切换失败：$error'),
+      ),
+    );
+  }
+
+  Future<void> _showPeerMenu(BuildContext context, AppPeer peer) async {
+    final autoAccept = state.settings.shouldAutoAccept(peer.deviceId);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.download_for_offline_outlined),
+              title: Text(autoAccept ? '取消自动接收此设备' : '自动接收此设备的文件'),
+              onTap: () => Navigator.pop(sheetContext, 'auto'),
+            ),
+            ListTile(
+              leading: Icon(Icons.block, color: Theme.of(context).colorScheme.error),
+              title: const Text('吊销此设备'),
+              onTap: () => Navigator.pop(sheetContext, 'revoke'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == 'auto') {
+      await state.setAutoAcceptPeer(peer.deviceId, !autoAccept);
+    } else if (action == 'revoke') {
+      if (!context.mounted) return;
+      await _confirmRevoke(context, peer);
+    }
+  }
+
+  Future<void> _openSettings(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('传输设置'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('系统通知'),
+                  subtitle: const Text('发送、接收、对方同意接收时通知'),
+                  value: state.settings.notificationsEnabled,
+                  onChanged: (value) async {
+                    await state.setNotificationsEnabled(value);
+                    setDialogState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动接收所有文件'),
+                  subtitle: const Text('收到文件后直接下载到默认目录'),
+                  value: state.settings.autoAcceptAll,
+                  onChanged: (value) async {
+                    await state.setAutoAcceptAll(value);
+                    setDialogState(() {});
+                  },
+                ),
+                DropdownButtonFormField<String>(
+                  value: state.settings.defaultSendDeviceId,
+                  decoration: const InputDecoration(
+                    labelText: '默认发送设备',
+                    isDense: true,
+                  ),
+                  items: <DropdownMenuItem<String>>[
+                    const DropdownMenuItem<String>(
+                      value: null,
+                      child: Text('不设置'),
+                    ),
+                    for (final peer in state.peers)
+                      DropdownMenuItem<String>(
+                        value: peer.deviceId,
+                        child: Text(peer.name),
+                      ),
+                  ],
+                  onChanged: (value) async {
+                    await state.setDefaultSendDevice(value);
+                    setDialogState(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _installShortcuts(BuildContext context, bool install) async {
     final message = install
         ? await ShortcutInstaller.install()
@@ -75,6 +231,16 @@ class DeviceListPage extends StatelessWidget {
       appBar: AppBar(
         title: const Text('LanPulse'),
         actions: [
+          IconButton(
+            tooltip: '服务器地址',
+            onPressed: state.busy ? null : () => _changeServer(context),
+            icon: const Icon(Icons.dns_outlined),
+          ),
+          IconButton(
+            tooltip: '传输设置',
+            onPressed: () => _openSettings(context),
+            icon: const Icon(Icons.tune),
+          ),
           IconButton(
             tooltip: '同步名册',
             onPressed: state.busy ? null : state.refresh,
@@ -161,6 +327,7 @@ class DeviceListPage extends StatelessWidget {
                   subtitle: Text(
                     '${peer.online ? '在线' : '离线'} · ${peer.deviceId}',
                   ),
+                  onLongPress: () => _showPeerMenu(context, peer),
                   trailing: peer.isActive
                       ? IconButton(
                           tooltip: '吊销',

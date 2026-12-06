@@ -64,6 +64,11 @@ class CoreApi {
     return _identity(info);
   }
 
+  static Future<AppIdentity> fetchIdentity() async {
+    final info = await rust.identityInfo();
+    return _identity(info);
+  }
+
   static Future<AppIdentity> registerDevice(String deploySecret) async {
     final info = await rust.registerDevice(
       request: rust_models.RegisterRequest(deploySecret: deploySecret),

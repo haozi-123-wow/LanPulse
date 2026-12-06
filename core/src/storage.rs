@@ -179,6 +179,12 @@ impl Storage {
         Ok(())
     }
 
+    /// 切换服务端后清理旧名册，避免不同服务器的设备混在一起。
+    pub fn clear_peers(&self) -> Result<(), CoreError> {
+        self.conn.execute("DELETE FROM peer_devices", [])?;
+        Ok(())
+    }
+
     pub fn upsert_peers(&self, peers: &[PeerDevice]) -> Result<(), CoreError> {
         for peer in peers {
             let capabilities = serde_json::to_string(&peer.capabilities)?;

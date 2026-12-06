@@ -100,15 +100,24 @@ impl Core {
         let pubkey = crypto::verifying_key_base64(&key);
 
         let storage = Storage::open(&config.data_dir)?;
-        if let Some(existing) = storage.load_identity()? {
+        let normalized_server = config.server_url.trim_end_matches('/');
+        let existing = storage.load_identity()?;
+        if let Some(existing) = existing.as_ref() {
             if existing.pubkey != pubkey {
                 return Err(CoreError::InvalidArgument(
                     "注入的私钥与本地身份公钥不匹配".into(),
                 ));
             }
         }
+        // 服务端地址变化时丢弃旧服务器的名册，避免两台服务器的设备混在一起。
+        let server_changed = existing
+            .as_ref()
+            .is_some_and(|item| item.server_url != normalized_server);
+        if server_changed {
+            storage.clear_peers()?;
+        }
 
-        let mut identity = storage.load_identity()?.unwrap_or_else(|| IdentityInfo {
+        let mut identity = existing.unwrap_or_else(|| IdentityInfo {
             device_id: config.device_id.clone(),
             group_id: String::new(),
             name: config.name.clone(),
@@ -120,7 +129,11 @@ impl Core {
             status: "unregistered".into(),
         });
         identity.pubkey = pubkey;
-        identity.server_url = config.server_url.trim_end_matches('/').to_string();
+        identity.server_url = normalized_server.to_string();
+        if server_changed {
+            // 让新服务器在 WSS 鉴权时下发完整名册。
+            identity.roster_version = 0;
+        }
         if identity.name.is_empty() {
             identity.name = config.name.clone();
         }

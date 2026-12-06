@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../file_picker_service.dart';
 import '../models.dart';
 
 /// 文件传输页：发起发送、待收确认、进度、暂停/继续/取消。
@@ -60,59 +61,207 @@ class TransfersPage extends StatelessWidget {
       );
       return;
     }
-    final pathController = TextEditingController();
-    String? target = peers.first.deviceId;
-    final submitted = await showDialog<bool>(
+    await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('发送文件'),
-        content: Column(
+      builder: (context) => _SendDialog(state: state, peers: peers),
+    );
+  }
+}
+
+class _SendDialog extends StatefulWidget {
+  const _SendDialog({required this.state, required this.peers});
+
+  final AppState state;
+  final List<AppPeer> peers;
+
+  @override
+  State<_SendDialog> createState() => _SendDialogState();
+}
+
+class _SendDialogState extends State<_SendDialog> {
+  final TextEditingController _manual = TextEditingController();
+  final List<String> _files = <String>[];
+  late String? _target;
+  bool _makeDefault = false;
+  bool _picking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final defaultId = widget.state.settings.defaultSendDeviceId;
+    _target = widget.peers.any((peer) => peer.deviceId == defaultId)
+        ? defaultId
+        : widget.peers.first.deviceId;
+    _makeDefault = defaultId != null && defaultId == _target;
+  }
+
+  @override
+  void dispose() {
+    _manual.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    setState(() => _picking = true);
+    try {
+      final picked = await FilePickerService.pickFiles();
+      if (!mounted) return;
+      setState(() {
+        for (final path in picked) {
+          if (!_files.contains(path)) _files.add(path);
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error')),
+      );
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _addManual() {
+    final paths = _manual.text
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty);
+    setState(() {
+      for (final path in paths) {
+        if (!_files.contains(path)) _files.add(path);
+      }
+      _manual.clear();
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_files.isEmpty || _target == null) return;
+    if (_makeDefault) {
+      await widget.state.setDefaultSendDevice(_target);
+    }
+    final navigator = Navigator.of(context);
+    await widget.state.sendFiles(List<String>.from(_files), _target!);
+    if (mounted) navigator.pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('发送文件'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: [
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
             DropdownButtonFormField<String>(
-              initialValue: target,
+              value: _target,
               decoration: const InputDecoration(labelText: '目标设备'),
-              items: [
-                for (final peer in peers)
-                  DropdownMenuItem(
+              items: <DropdownMenuItem<String>>[
+                for (final peer in widget.peers)
+                  DropdownMenuItem<String>(
                     value: peer.deviceId,
                     child: Text('${peer.name}（${peer.platform}）'),
                   ),
               ],
-              onChanged: (value) => target = value,
+              onChanged: (value) => setState(() => _target = value),
             ),
-            TextField(
-              controller: pathController,
-              decoration: const InputDecoration(
-                labelText: '文件绝对路径',
-                hintText: '/home/me/照片.jpg',
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                FilledButton.tonalIcon(
+                  onPressed: _picking ? null : _pick,
+                  icon: _picking
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.folder_open),
+                  label: const Text('选择文件'),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _files.isEmpty ? '还没有选择文件' : '已选 ${_files.length} 个',
+                ),
+              ],
+            ),
+            if (_files.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 160),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: <Widget>[
+                    for (final path in _files)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.insert_drive_file, size: 18),
+                        title: Text(
+                          path.split(RegExp(r'[\\/]')).last,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: '移除',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () => setState(() => _files.remove(path)),
+                        ),
+                      ),
+                  ],
+                ),
               ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('手动输入路径（兜底）'),
+              children: <Widget>[
+                TextField(
+                  controller: _manual,
+                  minLines: 1,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    hintText: '每行一个绝对路径',
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _addManual,
+                    child: const Text('加入列表'),
+                  ),
+                ),
+              ],
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _makeDefault,
+              onChanged: (value) =>
+                  setState(() => _makeDefault = value ?? false),
+              title: const Text('设为默认发送设备'),
+              controlAffinity: ListTileControlAffinity.leading,
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('发送'),
-          ),
-        ],
       ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _files.isEmpty ? null : _submit,
+          child: const Text('发送'),
+        ),
+      ],
     );
-    if (submitted == true && target != null) {
-      final paths = pathController.text
-          .split('\n')
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty)
-          .toList();
-      await state.sendFiles(paths, target!);
-    }
-    pathController.dispose();
   }
 }
+
 
 class _PendingShareCard extends StatefulWidget {
   const _PendingShareCard({required this.state, required this.peers});
@@ -131,6 +280,11 @@ class _PendingShareCardState extends State<_PendingShareCard> {
   Widget build(BuildContext context) {
     final peers = widget.peers;
     final state = widget.state;
+    final defaultId = state.settings.defaultSendDeviceId;
+    final preferred = peers.any((peer) => peer.deviceId == defaultId)
+        ? defaultId
+        : (peers.isEmpty ? null : peers.first.deviceId);
+    final selected = _target ?? preferred;
     return Card(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: Padding(
@@ -150,8 +304,7 @@ class _PendingShareCardState extends State<_PendingShareCard> {
               children: [
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    initialValue:
-                        peers.isEmpty ? null : (_target ?? peers.first.deviceId),
+                    value: selected,
                     decoration: const InputDecoration(labelText: '目标设备'),
                     items: [
                       for (final peer in peers)
@@ -171,8 +324,7 @@ class _PendingShareCardState extends State<_PendingShareCard> {
                           final paths = state.pendingShareFiles
                               .map((file) => file.path)
                               .toList();
-                          await state.sendFiles(
-                              paths, _target ?? peers.first.deviceId);
+                          await state.sendFiles(paths, selected!);
                           state.clearPendingShareFiles();
                         },
                   child: const Text('发送'),

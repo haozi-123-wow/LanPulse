@@ -57,11 +57,14 @@ DELETE /api/v1/cos/tasks/{task_id}
 | 项目 | 命令 | 结果 |
 | --- | --- | --- |
 | 服务端类型检查 | `cd server && npm run typecheck` | 通过 |
-| 服务端完整 E2E | `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **28/28 通过**（Phase 1 20 + Phase 2 8） |
+| 服务端完整 E2E | `TEST_MYSQL_DATABASE=lanpulse_test npm test` | **31/31 通过**（Phase 1 20 + Phase 2 COS 8 + CDN 域名 3） |
 | Phase 2 服务端用例 | `npm run test:e2e -- transfer` | T9/T10/T13/T14/T16/T16b/T17/T18 通过 |
 | Rust 单元测试 | `cd core && cargo test --lib` | **6/6 通过** |
 | Rust 传输集成测试 | `cargo test --test transfer_server -- --ignored` | **1/1 通过**（离线小文件 + 20MB 分片 + 取消，约 15s） |
 | Rust Phase 1 集成测试 | `cargo test --test integration_server -- --ignored --test-threads=1` | 4/4 通过（须串行，避免共享测试库事务互相竞争） |
+| Flutter 静态检查 | `cd app && flutter analyze` | 0 error（14 条 info 级弃用提示） |
+| Flutter 测试 | `flutter test` | **3/3 通过**（设置持久化、自动接收匹配、启动占位） |
+| Linux 客户端构建 | `flutter build linux --release` | 成功：`app/build/linux/x64/release/bundle/lanpulse_app` |
 | 编译 | `cargo build --all-targets` | 无警告 |
 
 服务端 Phase 2 用例覆盖：
@@ -95,6 +98,29 @@ Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
 | P1 | Win11 COM 扩展写 Named Pipe，与 Flutter 回环端口不一致；`GetIcon(nullptr)` 取到 explorer 图标 | COM 统一启动 DLL 同目录的 `lanpulse.exe --send`，由 exe 转发；图标用同一路径 |
 | P1 | Android 冷启动分享早于 Dart 注册回调而丢失 | 原生缓存 `pendingPaths`，Dart 初始化后主动 `getInitialSharedFiles` 拉取 |
 
+### 3.2 客户端发送、通知与自动接收（本轮新增）
+
+- **服务器地址入口**：设备页右上角「服务器地址」对话框，Linux/Android/Windows
+  共用；保留本机私钥与 device_id，只切换 `server_url`，换到同一服务端的新域名
+  可不填 `DEPLOY_SECRET`，换新服务器需填写。切换成功会把旧服务器的名册清空并
+  重置 roster_version，失败自动回滚旧地址。
+- **系统文件选择器**：传输页「选择文件」按平台调用 zenity/kdialog（Linux）、
+  PowerShell WinForms（Windows）、ACTION_OPEN_DOCUMENT（Android）；保留手动
+  输入路径作为兜底。Android 选择 `content://` 后会复制到应用缓存再发送。
+- **右下角快捷发送**：桌面右键 `lanpulse --send`。主进程未运行时创建
+  448×380、置顶、右下角、不可缩放的小窗；主进程已运行时通过单实例 IPC 转发，
+  在主窗口右下角弹出非模态浮层，不改变主窗口大小。面板可选择目标设备、
+  勾选「设为默认发送设备」，发送完成 1.5 秒后自动关闭。
+- **默认设置**：`settings.json` 持久化默认发送设备、全局自动接收、
+  按设备自动接收白名单、系统通知开关；设备卡片长按可切换该设备的自动接收。
+- **系统通知**：Linux `notify-send`、Windows PowerShell Toast、Android
+  NotificationChannel；覆盖开始上传、上传完成、对方同意接收、对方已接收、
+  收到文件、开始接收、接收完成、失败。平台通知不可用时回退 App 内 SnackBar。
+- **协议补充**：接收方首次成功请求 `GET /api/v1/cos/download/:task_id` 时，
+  服务端给发送方推送 `file_accepted`（含 `task_id`、`file_name`），每任务只推一次。
+- **未验证项**：Windows Toast/COM、Android 选择器与通知需在目标系统实机验证；
+  Linux 已通过 `flutter analyze` 与 `flutter build linux --release`。
+
 ## 4. 关键实现说明
 
 - **Mock COS**：未配置 `COS_SECRET_*` 时自动使用，预签名 URL 指向
@@ -127,11 +153,11 @@ Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
 | 项 | 状态 |
 | --- | --- |
 | 真实腾讯云 COS | 代码路径已实现，但本环境无用户凭证，未对真实桶验证 |
-| Flutter UI | FRB 代码已生成（`app/lib/src/rust/`、`core/src/frb_generated.rs`），但缺少 Flutter SDK / GTK 工具链，`flutter analyze`、`flutter build` 未执行 |
+| Flutter UI | FRB 代码已生成；Linux 已执行 `flutter analyze` 与 `flutter build linux --release` 并成功 |
 | Android 原生 | Manifest 与 `MainActivity.kt` 为源码交付，未在设备/模拟器构建验证 |
 | Windows 集成 | COM DLL、MSIX、ShareTarget、注册表脚本未在 Windows 上编译/安装验证 |
 | 单实例 IPC | Linux 使用 Unix Domain Socket；Windows 用 127.0.0.1 回环端口（Dart 无原生 Named Pipe），端口写入 `%LOCALAPPDATA%\LanPulse\ipc-port`，与设计的 Named Pipe 不同；COM 扩展已统一拉起同目录 exe，由 exe 负责转发 |
-| 桌面右键菜单 | Linux 写入四类文件管理器配置；Windows 经典菜单用 `reg add`；均需在目标桌面实机验证 |
+| 桌面右键菜单 | Linux 写入四类文件管理器配置并保留 Thunar 原有 uca.xml；Windows 经典菜单用 `reg add`；均需在目标桌面实机验证 |
 | 系统代理 | 为保证局域网/COS 直连，客户端忽略系统代理；需要代理出网的环境需另行配置 |
 | T19–T22 | 设计中的断点续传强杀、磁盘不足、SHA 篡改、三端右键实测未全部自动化；断点恢复逻辑有实现但未在 CI 中制造进程中断 |
 

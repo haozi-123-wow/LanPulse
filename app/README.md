@@ -18,7 +18,7 @@ flutter_rust_bridge_codegen generate   # 读取 flutter_rust_bridge.yaml，输�
 flutter run -d linux                   # 或 flutter run -d <android-device>
 ```
 
-`pubspec.yaml` 已声明 `flutter_rust_bridge`、`flutter_secure_storage`、`path_provider`。
+`pubspec.yaml` 已声明 `flutter_rust_bridge`、`flutter_secure_storage`、`path_provider`、`window_manager`。
 `lib/core_api.dart` 是桥接层唯一入口；若生成代码的字段名与预期不同，只需调整该文件。
 
 ## 行为说明
@@ -33,6 +33,22 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
   Dart 侧监听 `Stream<String>`，`AppState` 解析后刷新 UI。
 - 服务端地址支持 `http://` 与 `https://`（Rust 侧 rustls，使用系统信任根证书；
   自签名证书会校验失败）。`https://` 对应 `wss://`。
+- 修改服务器地址：设备页右上角「服务器地址」。同一服务器的域名变化可留空
+  `DEPLOY_SECRET`；换到新服务器时填写部署密钥。切换失败会自动切回原地址，
+  不会把不可用的地址写入安全存储。
+
+## 交互功能（本轮）
+
+- 设备页右上角「服务器地址」：三端均可切换服务端地址，保留本机身份。
+- 传输页「选择文件」：Linux zenity/kdialog、Windows PowerShell 文件对话框、
+  Android ACTION_OPEN_DOCUMENT；保留手动路径兜底。
+- 桌面右键 `--send`：未运行时右下角小窗，已运行时主窗口右下角浮层；可设默认设备。
+- 设备页「传输设置」：系统通知、全局自动接收、默认发送设备；长按设备可设置
+  该设备自动接收。
+- Android 冷启动分享由 Dart 主动 `getInitialSharedFiles` 拉取；选择文件与通知
+  通过 `lanpulse/files`、`lanpulse/notify` 两个 MethodChannel。
+- Linux 构建验证：`flutter analyze` 与 `flutter build linux --release` 已通过；
+  Android/Windows 需在对应系统重新 `flutter pub get && flutter build`。
 
 ## Phase 2 传输
 
@@ -49,7 +65,11 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
 - Windows：`windows/` 目录为源码参考（`shell_ext`、`msix`、`share_target`），
   需在 `flutter create --platforms=windows .` 生成的工程中接入。
 
-## 未验证项
+## 验证状态
 
-本仓库开发环境没有 Flutter SDK，因此以上代码未经 `flutter analyze` / 真机运行验证。
-在具备 Flutter 的机器上首次生成桥接代码后，可能需要按生成签名修正 `lib/core_api.dart`。
+- Linux：`flutter analyze` 无 error（仅 info 级弃用提示）、`flutter test` 通过、
+  `flutter build linux --release` 成功；单实例转发已实测（第二次 `--send` 以 0 退出）。
+- Android：需要 Android SDK/NDK 与 Rust Android target 构建，本机未验证；
+  `MainActivity.kt` 的选择器、通知与分享代码为源码级交付。
+- Windows：需要 Visual Studio C++ 工具链与 Windows SDK；COM DLL、MSIX、
+  Toast 和文件对话框未在 Windows 实机验证。

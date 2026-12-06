@@ -1,8 +1,13 @@
 package com.lanpulse.lanpulse_app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
@@ -21,9 +26,14 @@ import java.util.concurrent.Executors
  */
 class MainActivity : FlutterActivity() {
     private val channelName = "lanpulse/share"
+    private val filesChannelName = "lanpulse/files"
+    private val notifyChannelName = "lanpulse/notify"
+    private val notificationChannelId = "lanpulse_transfers"
     private val io = Executors.newSingleThreadExecutor()
     private var channel: MethodChannel? = null
     private val pendingPaths = mutableListOf<String>()
+    private var pendingPick: MethodChannel.Result? = null
+    private val pickRequestCode = 4821
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -40,12 +50,124 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val filesChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, filesChannelName)
+        filesChannel.setMethodCallHandler { call, result ->
+            if (call.method == "pickFiles") {
+                if (pendingPick != null) {
+                    result.error("BUSY", "文件选择器已打开", null)
+                    return@setMethodCallHandler
+                }
+                pendingPick = result
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("multiple") ?: true)
+                }
+                startActivityForResult(intent, pickRequestCode)
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        val notifyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notifyChannelName)
+        notifyChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "show" -> {
+                    showNotification(
+                        call.argument<String>("title") ?: "LanPulse",
+                        call.argument<String>("body") ?: "",
+                    )
+                    result.success(null)
+                }
+                "requestPermission" -> {
+                    requestNotificationPermission()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != pickRequestCode) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = pendingPick
+        pendingPick = null
+        if (result == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            result.success(emptyList<String>())
+            return
+        }
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
+        }
+        data.data?.let { if (uris.isEmpty()) uris.add(it) }
+        if (uris.isEmpty()) {
+            result.success(emptyList<String>())
+            return
+        }
+        io.execute {
+            val paths = uris.mapNotNull { copyToInbox(it) }
+            runOnUiThread { result.success(paths) }
+        }
+    }
+
+    private fun showNotification(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.Notification.Builder(this, notificationChannelId)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(this)
+        }
+        notification
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+        manager.notify(System.currentTimeMillis().toInt(), notification.build())
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9001)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        createNotificationChannel()
         cleanupOldShareCache()
         handleIntent(intent)
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existing = manager.getNotificationChannel(notificationChannelId)
+            if (existing == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        notificationChannelId,
+                        "文件传输",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ),
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

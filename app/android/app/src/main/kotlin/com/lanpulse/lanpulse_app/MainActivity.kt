@@ -2,6 +2,7 @@ package com.lanpulse.lanpulse_app
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -41,6 +42,13 @@ class MainActivity : FlutterActivity() {
     private var pendingTree: MethodChannel.Result? = null
     private val pickRequestCode = 4821
     private val treeRequestCode = 4822
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra("lanpulse_autostart", false) == true) {
+            moveTaskToBack(true)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -86,6 +94,20 @@ class MainActivity : FlutterActivity() {
                             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
                     startActivityForResult(intent, treeRequestCode)
+                }
+                "setAutoStart" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val component = ComponentName(this, BootReceiver::class.java)
+                    packageManager.setComponentEnabledSetting(
+                        component,
+                        if (enabled) {
+                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        } else {
+                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                        },
+                        android.content.pm.PackageManager.DONT_KILL_APP,
+                    )
+                    result.success(null)
                 }
                 "publishFile" -> {
                     val source = call.argument<String>("sourcePath")

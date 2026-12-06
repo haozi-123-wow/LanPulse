@@ -179,6 +179,20 @@ class DeviceListPage extends StatelessWidget {
                     setDialogState(() {});
                   },
                 ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('开机自启'),
+                  subtitle: Text(
+                    Platform.isAndroid
+                        ? '系统允许时开机后台启动；部分厂商需在系统自启动管理中放行'
+                        : '登录系统后自动在后台运行，不弹出窗口',
+                  ),
+                  value: state.settings.autoStart,
+                  onChanged: (value) async {
+                    await state.setAutoStart(value);
+                    setDialogState(() {});
+                  },
+                ),
                 if (Platform.isLinux || Platform.isWindows)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,

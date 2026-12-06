@@ -117,3 +117,18 @@ cd app
 - **打开文件**：传输完成的卡片提供「打开」「打开所在文件夹」。
 - **进度**：修复 LAN 传输进度写库状态为 `running` 导致进度条/状态异常的问题；
   完成时按 100% 展示。
+
+## 开机自启
+
+传输设置里有「开机自启」开关：
+
+- **Linux**：写入 `~/.config/autostart/lanpulse.desktop`，执行
+  `<当前程序路径> --autostart`；启动后主窗口隐藏，继续在后台接收文件。
+  每次启动会刷新路径，移动安装目录后重新开关一次即可。
+- **Windows**：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的
+  `LanPulse` 值，同样以 `--autostart` 启动并隐藏窗口。
+- **Android**：打开开关会启用 `BootReceiver`（`RECEIVE_BOOT_COMPLETED`）。
+  实际能否开机启动还取决于厂商的自启动管理；应用启动后会 `moveTaskToBack` 留在后台。
+  该部分尚未在 Android 工具链编译验证。
+
+关闭「关闭窗口后驻留后台」不影响开机自启；如果不需要后台，请同时关闭开机自启。

@@ -10,6 +10,7 @@ class AppSettings {
     this.notificationsEnabled = true,
     this.closeToBackground = true,
     this.saveDirectory,
+    this.autoStart = false,
   });
 
   /// 右键/分享发送时默认选中的设备。
@@ -31,6 +32,9 @@ class AppSettings {
   /// Android 上可能是 SAF 目录 URI（content://...）。
   final String? saveDirectory;
 
+  /// 开机自启。
+  final bool autoStart;
+
   bool shouldAutoAccept(String deviceId) =>
       autoAcceptAll || autoAcceptPeers.contains(deviceId);
 
@@ -43,6 +47,7 @@ class AppSettings {
     bool? closeToBackground,
     String? saveDirectory,
     bool clearSaveDirectory = false,
+    bool? autoStart,
   }) {
     return AppSettings(
       defaultSendDeviceId: clearDefaultSendDevice
@@ -54,6 +59,7 @@ class AppSettings {
       closeToBackground: closeToBackground ?? this.closeToBackground,
       saveDirectory:
           clearSaveDirectory ? null : (saveDirectory ?? this.saveDirectory),
+      autoStart: autoStart ?? this.autoStart,
     );
   }
 
@@ -68,6 +74,7 @@ class AppSettings {
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
       closeToBackground: json['closeToBackground'] as bool? ?? true,
       saveDirectory: json['saveDirectory'] as String?,
+      autoStart: json['autoStart'] as bool? ?? false,
     );
   }
 
@@ -78,6 +85,7 @@ class AppSettings {
         'notificationsEnabled': notificationsEnabled,
         'closeToBackground': closeToBackground,
         'saveDirectory': saveDirectory,
+        'autoStart': autoStart,
       };
 }
 

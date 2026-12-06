@@ -20,6 +20,7 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   _logQuickSend('start args=$args');
 
+  final autostart = args.contains('--autostart');
   final sendIndex = args.indexOf('--send');
   final sendFiles = sendIndex >= 0
       ? args
@@ -32,7 +33,7 @@ Future<void> main(List<String> args) async {
 
   // 无文件启动时只唤醒已有实例（Windows/Linux 后台常驻）。
   if (sendFiles.isEmpty) {
-    final forwarded = await SingleInstance.tryForward(const [], show: true);
+    final forwarded = await SingleInstance.tryForward(const [], show: !autostart);
     if (forwarded) {
       exit(0);
     }
@@ -63,6 +64,14 @@ Future<void> main(List<String> args) async {
   await state.bootstrap();
   if (!Platform.isAndroid && !compact) {
     await _setupMainWindow(state);
+    if (autostart) {
+      _logQuickSend('autostart: hide main window');
+      try {
+        await windowManager.hide();
+      } catch (error) {
+        _logQuickSend('autostart hide failed: $error');
+      }
+    }
   }
   await SingleInstance.listen((batch) async {
     final paths = batch.where((path) => File(path).existsSync()).toList();

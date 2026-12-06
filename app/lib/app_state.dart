@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'auto_start_service.dart';
 import 'core_api.dart';
 import 'file_picker_service.dart';
 import 'models.dart';
@@ -78,6 +79,9 @@ class AppState extends ChangeNotifier {
       _settingsStore = SettingsStore(await _dataDir());
       settings = await _settingsStore!.load();
       NotificationService.enabled = settings.notificationsEnabled;
+      if (settings.autoStart) {
+        unawaited(AutoStartService.setEnabled(true));
+      }
       await NotificationService.requestPermission();
       final stored = await _store.read();
       hasStoredIdentity = stored != null;
@@ -592,6 +596,16 @@ class AppState extends ChangeNotifier {
       // 服务端/核心不支持时保持空表。
     }
   }
+  Future<void> setAutoStart(bool enabled) async {
+    await updateSettings(settings.copyWith(autoStart: enabled));
+    try {
+      await AutoStartService.setEnabled(enabled);
+    } catch (error) {
+      lastError = '设置开机自启失败：$error';
+      notifyListeners();
+    }
+  }
+
   Future<void> setNotificationsEnabled(bool enabled) async {
     await updateSettings(settings.copyWith(notificationsEnabled: enabled));
   }

@@ -153,8 +153,6 @@ jobs:
 
       - name: Build Rust core (Android arm64-v8a)
         working-directory: core
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
           cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release
 

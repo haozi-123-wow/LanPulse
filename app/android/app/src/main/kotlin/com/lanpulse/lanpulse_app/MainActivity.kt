@@ -43,13 +43,6 @@ class MainActivity : FlutterActivity() {
     private val pickRequestCode = 4821
     private val treeRequestCode = 4822
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra("lanpulse_autostart", false) == true) {
-            moveTaskToBack(true)
-        }
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
@@ -277,6 +270,9 @@ class MainActivity : FlutterActivity() {
         createNotificationChannel()
         cleanupOldShareCache()
         handleIntent(intent)
+        if (intent?.getBooleanExtra("lanpulse_autostart", false) == true) {
+            moveTaskToBack(true)
+        }
     }
 
     private fun createNotificationChannel() {

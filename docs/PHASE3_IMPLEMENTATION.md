@@ -87,3 +87,14 @@ cargo test --test integration_server -- --ignored --test-threads=1
 # 4. 桌面端
 cd app && flutter run -d linux
 ```
+
+
+## 4. 客户端交互补充（2026-12-06）
+
+- 新增登录流程：`GET /api/v1/devices/me`（Ed25519 签名）+ 客户端「登录已有设备」页；
+  身份仍是设备私钥，没有账号密码；设置页可导出设备 ID/私钥用于换机。
+- 接收目录：新增 `saveDirectory` 设置。桌面使用绝对路径；Android 使用 SAF 目录 URI，
+  默认通过 MediaStore 发布到 `Download/LanPulse`，不再保存在应用 data 目录。
+- 传输完成卡片新增「打开」「打开所在文件夹」。
+- 修复 LAN 下载进度把任务状态写成 `running` 的问题，进度写库保持 `downloading`/`uploading`。
+- 校验：服务端测试 31/31，Flutter analyze 0 error、test 3/3、Linux release 构建通过。

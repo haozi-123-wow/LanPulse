@@ -9,6 +9,7 @@ class AppSettings {
     this.autoAcceptPeers = const [],
     this.notificationsEnabled = true,
     this.closeToBackground = true,
+    this.saveDirectory,
   });
 
   /// 右键/分享发送时默认选中的设备。
@@ -26,6 +27,10 @@ class AppSettings {
   /// 桌面端关闭窗口时是否隐藏到后台继续运行。
   final bool closeToBackground;
 
+  /// 接收文件的保存目录；null 表示默认（桌面下载目录 / 手机下载目录）。
+  /// Android 上可能是 SAF 目录 URI（content://...）。
+  final String? saveDirectory;
+
   bool shouldAutoAccept(String deviceId) =>
       autoAcceptAll || autoAcceptPeers.contains(deviceId);
 
@@ -36,6 +41,8 @@ class AppSettings {
     List<String>? autoAcceptPeers,
     bool? notificationsEnabled,
     bool? closeToBackground,
+    String? saveDirectory,
+    bool clearSaveDirectory = false,
   }) {
     return AppSettings(
       defaultSendDeviceId: clearDefaultSendDevice
@@ -45,6 +52,8 @@ class AppSettings {
       autoAcceptPeers: autoAcceptPeers ?? this.autoAcceptPeers,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       closeToBackground: closeToBackground ?? this.closeToBackground,
+      saveDirectory:
+          clearSaveDirectory ? null : (saveDirectory ?? this.saveDirectory),
     );
   }
 
@@ -58,6 +67,7 @@ class AppSettings {
           : const [],
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
       closeToBackground: json['closeToBackground'] as bool? ?? true,
+      saveDirectory: json['saveDirectory'] as String?,
     );
   }
 
@@ -67,6 +77,7 @@ class AppSettings {
         'autoAcceptPeers': autoAcceptPeers,
         'notificationsEnabled': notificationsEnabled,
         'closeToBackground': closeToBackground,
+        'saveDirectory': saveDirectory,
       };
 }
 

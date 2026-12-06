@@ -110,6 +110,8 @@ impl Core {
                 ));
             }
         }
+        // 登录导入的身份可能与本机旧 SQLite 不同：设备 ID 不一致就丢弃旧身份。
+        let existing = existing.filter(|item| item.device_id == config.device_id);
         // 服务端地址变化时丢弃旧服务器的名册，避免两台服务器的设备混在一起。
         let server_changed = existing
             .as_ref()
@@ -322,6 +324,45 @@ impl Core {
         } else {
             self.storage().list_peers()
         }
+    }
+
+    /// 登录已有设备：用本机私钥取回服务端分组/名册，不重新注册。
+    pub async fn login(&self) -> Result<IdentityInfo, CoreError> {
+        let data = match self.api.get_self().await {
+            Ok(data) => data,
+            Err(error) if error.is_revoked() => {
+                self.mark_revoked().await;
+                return Err(CoreError::Revoked);
+            }
+            Err(error) => return Err(error),
+        };
+        let device = &data["device"];
+        {
+            let mut identity = self.identity.write().await;
+            if let Some(group_id) = device["group_id"].as_str() {
+                identity.group_id = group_id.to_string();
+            }
+            if let Some(name) = device["name"].as_str() {
+                identity.name = name.to_string();
+            }
+            if let Some(platform) = device["platform"].as_str() {
+                identity.platform = platform.to_string();
+            }
+            if let Some(status) = device["status"].as_str() {
+                identity.status = status.to_string();
+            }
+            identity.roster_version = data["roster_version"]
+                .as_u64()
+                .unwrap_or(identity.roster_version);
+        }
+        {
+            let current = self.identity.read().await.clone();
+            self.storage().save_identity(&current)?;
+        }
+        self.revoked.store(false, Ordering::SeqCst);
+        let roster = self.api.get_devices(0).await?;
+        let _ = self.apply_roster(&roster).await?;
+        Ok(self.identity.read().await.clone())
     }
 
     /// 把服务端名册响应写入 SQLite 并广播 `RosterUpdated`（调用方保证 devices 存在）。

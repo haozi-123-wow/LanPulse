@@ -145,6 +145,7 @@ class AppTransfer {
   bool get active => status == 'uploading' || status == 'downloading';
   bool get waitingAccept => status == 'pending' || status == 'ready';
   double get progress {
+    if (status == 'done') return 1.0;
     if (fileSize <= 0) return 0;
     return (doneBytes / fileSize).clamp(0.0, 1.0);
   }

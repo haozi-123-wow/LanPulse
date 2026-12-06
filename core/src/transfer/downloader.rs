@@ -81,6 +81,7 @@ async fn download(
     let progress = Arc::new(Progress::new(
         Arc::clone(manager),
         task_id.to_string(),
+        "downloading",
         task.file_size,
         initial_done,
     ));

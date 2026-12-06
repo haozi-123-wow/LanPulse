@@ -128,6 +128,17 @@ describe('Phase 1 验收（T1–T8）', () => {
     assert.equal(a.pubkey, keysA.pubkey);
     assert.equal('group_id' in a, false);
 
+    // 登录：本机私钥签名取回自己的分组，无需 deploy_secret
+    const self = await signedRequest(baseUrl, {
+      path: '/api/v1/devices/me',
+      deviceId: A,
+      keys: keysA,
+    });
+    assert.equal(self.status, 200);
+    assert.equal(self.json.data.device.device_id, A);
+    assert.equal(self.json.data.device.group_id, 'default');
+    assert.equal(self.json.data.roster_version, 2);
+
     // 已是最新版本时不重复下发设备明细
     const again = await signedRequest(baseUrl, {
       path: '/api/v1/devices?since_version=2',

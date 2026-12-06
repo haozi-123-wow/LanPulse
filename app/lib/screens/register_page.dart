@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import 'login_page.dart';
 
 /// 首次注册引导页：服务端地址 + DEPLOY_SECRET + 设备名。
 class RegisterPage extends StatefulWidget {
@@ -127,6 +128,17 @@ class _RegisterPageState extends State<RegisterPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Text('注册并连接'),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: state.busy
+                      ? null
+                      : () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => LoginPage(state: state),
+                            ),
+                          ),
+                  child: const Text('已有设备？登录'),
                 ),
                 const SizedBox(height: 12),
                 if (state.lastError != null)

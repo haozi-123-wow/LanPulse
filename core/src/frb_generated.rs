@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2139226507;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -695953899;
 
 // Section: executor
 
@@ -358,6 +358,41 @@ fn wire__crate__api__list_transfers_impl(
                 transform_result_sse::<_, crate::error::CoreError>(
                     (move || async move {
                         let output_ok = crate::api::list_transfers().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__login_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "login",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::error::CoreError>(
+                    (move || async move {
+                        let output_ok = crate::api::login().await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1156,16 +1191,17 @@ fn pde_ffi_dispatcher_primary_impl(
         7 => wire__crate__api__init_core_impl(port, ptr, rust_vec_len, data_len),
         8 => wire__crate__api__list_local_peers_impl(port, ptr, rust_vec_len, data_len),
         9 => wire__crate__api__list_transfers_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__pause_transfer_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__register_device_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__resume_transfer_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__revoke_device_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__send_file_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__sync_incoming_transfers_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__sync_roster_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__trigger_lan_discovery_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__update_endpoints_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__login_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__pause_transfer_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__register_device_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__resume_transfer_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__revoke_device_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__send_file_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__sync_incoming_transfers_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__sync_roster_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__trigger_lan_discovery_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__update_endpoints_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

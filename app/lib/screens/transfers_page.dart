@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../app_state.dart';
+import '../file_actions.dart';
 import '../file_picker_service.dart';
 import '../models.dart';
 
@@ -355,6 +356,10 @@ class _TransferCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final lanSending = !task.incoming &&
+        task.transport == 'lan' &&
+        task.status == 'uploading' &&
+        task.doneBytes == 0;
     final canAccept = task.incoming && task.waitingAccept;
     final canPause = task.active && task.status != 'downloading';
     final canResume = task.status == 'paused';
@@ -380,11 +385,14 @@ class _TransferCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            LinearProgressIndicator(value: task.progress),
+            LinearProgressIndicator(
+              value: lanSending ? null : task.progress,
+            ),
             const SizedBox(height: 4),
             Text(
-              '${_bytes(task.doneBytes)} / ${_bytes(task.fileSize)}'
-              '${task.localPath.isNotEmpty && task.status == 'done' ? '  ·  ${task.localPath}' : ''}',
+              '${_bytes(task.progress >= 1 ? task.fileSize : task.doneBytes)} / ${_bytes(task.fileSize)}'
+              '  ·  ${(task.progress * 100).toStringAsFixed(0)}%'
+              '${task.localPath.isNotEmpty && task.status == 'done' ? '  ·  ${state.displayPath(task)}' : ''}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             if (task.errorMessage != null)
@@ -415,6 +423,20 @@ class _TransferCard extends StatelessWidget {
                     onPressed: () => state.cancelTransfer(task.taskId),
                     child: const Text('取消'),
                   ),
+                if (task.status == 'done' &&
+                    state.displayPath(task).isNotEmpty) ...<Widget>[
+                  TextButton.icon(
+                    onPressed: () => FileActions.openFile(state.displayPath(task)),
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: const Text('打开'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () =>
+                        FileActions.openFolder(state.displayPath(task)),
+                    icon: const Icon(Icons.folder_open, size: 16),
+                    label: const Text('打开所在文件夹'),
+                  ),
+                ],
               ],
             ),
           ],
@@ -427,6 +449,7 @@ class _TransferCard extends StatelessWidget {
         'pending' => '待接收',
         'ready' => '待接收',
         'uploading' => '上传中',
+        'running' => '传输中',
         'downloading' => '下载中',
         'paused' => '已暂停',
         'done' => '已完成',

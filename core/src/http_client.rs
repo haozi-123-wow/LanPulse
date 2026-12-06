@@ -170,6 +170,12 @@ impl ApiClient {
         .await
     }
 
+    /// 取回当前设备在服务端的分组与名册版本（登录/重装后恢复）。
+    pub async fn get_self(&self) -> Result<Value, CoreError> {
+        self.signed(reqwest::Method::GET, "/api/v1/devices/me", None)
+            .await
+    }
+
     pub async fn revoke(&self, target_device_id: &str) -> Result<Value, CoreError> {
         self.signed(
             reqwest::Method::POST,

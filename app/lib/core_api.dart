@@ -76,6 +76,12 @@ class CoreApi {
     return _identity(info);
   }
 
+  /// 登录已有设备：向服务端证明私钥，取回分组与名册。
+  static Future<AppIdentity> login() async {
+    final info = await rust.login();
+    return _identity(info);
+  }
+
   static Future<void> connectWs() => rust.connectWs();
 
   static Future<void> disconnectWs() => rust.disconnectWs();

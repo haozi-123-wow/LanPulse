@@ -61,6 +61,11 @@ pub async fn register_device(request: RegisterRequest) -> Result<IdentityInfo, C
     instance()?.register(&request.deploy_secret).await
 }
 
+/// 登录已有设备：用本机私钥取回服务端分组和名册，不重新注册。
+pub async fn login() -> Result<IdentityInfo, CoreError> {
+    instance()?.login().await
+}
+
 pub async fn connect_ws() -> Result<(), CoreError> {
     instance()?.connect_ws().await
 }

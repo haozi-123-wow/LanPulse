@@ -23,6 +23,63 @@ class FilePickerService {
     throw FilePickerUnavailable('当前平台不支持系统文件选择器');
   }
 
+  /// 选择保存目录。Android 返回 SAF 目录 URI（content://...），其余平台返回绝对路径。
+  static Future<String?> pickDirectory() async {
+    if (Platform.isLinux) return _pickDirectoryLinux();
+    if (Platform.isWindows) return _pickDirectoryWindows();
+    if (Platform.isAndroid) {
+      return _androidChannel.invokeMethod<String>('pickDirectory');
+    }
+    throw FilePickerUnavailable('当前平台不支持目录选择');
+  }
+
+  static Future<String?> _pickDirectoryLinux() async {
+    final zenity = await _which('zenity');
+    if (zenity != null) {
+      final result = await Process.run(zenity, <String>[
+        '--file-selection',
+        '--directory',
+        '--title=选择接收文件保存目录',
+      ]);
+      if (result.exitCode != 0) return null;
+      final path = (result.stdout as String).trim();
+      return path.isEmpty ? null : path;
+    }
+    final kdialog = await _which('kdialog');
+    if (kdialog != null) {
+      final result = await Process.run(kdialog, <String>[
+        '--title',
+        '选择接收文件保存目录',
+        '--getexistingdirectory',
+        Directory.current.path,
+      ]);
+      if (result.exitCode != 0) return null;
+      final path = (result.stdout as String).trim();
+      return path.isEmpty ? null : path;
+    }
+    throw FilePickerUnavailable('未找到 zenity 或 kdialog，无法选择目录');
+  }
+
+  static Future<String?> _pickDirectoryWindows() async {
+    const script = r'''
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = '选择接收文件保存目录'
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dialog.SelectedPath
+}
+''';
+    final result = await Process.run(
+      'powershell',
+      <String>['-NoProfile', '-NonInteractive', '-STA', '-Command', script],
+    );
+    if (result.exitCode != 0) {
+      throw FilePickerUnavailable('系统目录选择器打开失败');
+    }
+    final path = (result.stdout as String).trim();
+    return path.isEmpty ? null : path;
+  }
+
   static Future<List<String>> _pickLinux({required bool allowMultiple}) async {
     final zenity = await _which('zenity');
     if (zenity != null) {

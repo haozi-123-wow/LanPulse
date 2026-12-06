@@ -11,6 +11,8 @@ import {
 } from '../auth/canonical.js';
 import {
   bumpRosterVersion,
+  findDevice,
+  getRosterVersion,
   registerDevice,
   revokeDevice,
   updateEndpoints,
@@ -220,6 +222,35 @@ export const deviceRoutes: FastifyPluginAsync = async (app) => {
           status: device.status,
           last_seen_at: device.last_seen_at,
         })),
+      },
+    };
+  });
+
+  // ------------------------------------------------------------------ 登录
+  // 已有设备换机器/重装后，用本地私钥签名即可取回自己的分组和名册版本。
+  app.get('/devices/me', { preHandler: auth }, async (req) => {
+    const caller = requireDevice(req);
+    const device = await findDevice(app.db, caller.device_id);
+    if (!device || device.status !== 'active') {
+      throw new ApiError('DEVICE_NOT_FOUND', '设备不存在或已被吊销');
+    }
+    const rosterVersion = await getRosterVersion(app.db, device.group_id);
+    return {
+      ok: true,
+      data: {
+        roster_version: rosterVersion,
+        device: {
+          device_id: device.device_id,
+          group_id: device.group_id,
+          name: device.name,
+          platform: device.platform,
+          pubkey: device.pubkey,
+          cert_fp: device.cert_fp,
+          capabilities: device.capabilities,
+          lan_endpoints: device.lan_endpoints,
+          status: device.status,
+          last_seen_at: device.last_seen_at,
+        },
       },
     };
   });

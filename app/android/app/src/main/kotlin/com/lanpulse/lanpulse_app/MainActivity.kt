@@ -9,7 +9,12 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.content.ContentValues
+import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -33,7 +38,9 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private val pendingPaths = mutableListOf<String>()
     private var pendingPick: MethodChannel.Result? = null
+    private var pendingTree: MethodChannel.Result? = null
     private val pickRequestCode = 4821
+    private val treeRequestCode = 4822
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,20 +60,96 @@ class MainActivity : FlutterActivity() {
 
         val filesChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, filesChannelName)
         filesChannel.setMethodCallHandler { call, result ->
-            if (call.method == "pickFiles") {
-                if (pendingPick != null) {
-                    result.error("BUSY", "文件选择器已打开", null)
-                    return@setMethodCallHandler
+            when (call.method) {
+                "pickFiles" -> {
+                    if (pendingPick != null) {
+                        result.error("BUSY", "文件选择器已打开", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingPick = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("multiple") ?: true)
+                    }
+                    startActivityForResult(intent, pickRequestCode)
                 }
-                pendingPick = result
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("multiple") ?: true)
+                "pickDirectory" -> {
+                    if (pendingTree != null) {
+                        result.error("BUSY", "目录选择器已打开", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingTree = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    startActivityForResult(intent, treeRequestCode)
                 }
-                startActivityForResult(intent, pickRequestCode)
-            } else {
-                result.notImplemented()
+                "publishFile" -> {
+                    val source = call.argument<String>("sourcePath")
+                    val name = call.argument<String>("displayName")
+                    val tree = call.argument<String>("treeUri")
+                    if (source == null || name == null) {
+                        result.error("BAD_ARGS", "缺少文件路径", null)
+                        return@setMethodCallHandler
+                    }
+                    io.execute {
+                        val uri = try {
+                            publishToDownloads(File(source), name, tree)
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("PUBLISH_FAILED", e.message, null) }
+                            return@execute
+                        }
+                        runOnUiThread { result.success(uri) }
+                    }
+                }
+                "openFile" -> {
+                    val uri = call.argument<String>("uri")
+                    if (uri == null) {
+                        result.error("BAD_ARGS", "缺少文件 URI", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(uri), mimeOf(uri))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("OPEN_FAILED", e.message, null)
+                    }
+                }
+                "openFolder" -> {
+                    val uri = call.argument<String>("uri")
+                    if (uri == null) {
+                        result.error("BAD_ARGS", "缺少目录 URI", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val target = Uri.parse(uri)
+                        val intent = if (target.scheme == "content") {
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(target, "vnd.android.document/directory")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        } else {
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(target, "resource/folder")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("OPEN_FOLDER_FAILED", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
             }
         }
 
@@ -90,6 +173,26 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == treeRequestCode) {
+            val result = pendingTree
+            pendingTree = null
+            if (result == null) return
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) {
+                result.success(null)
+                return
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            } catch (_: Exception) {
+                // 某些文件管理器不提供持久权限，仍返回 URI 供本次使用。
+            }
+            result.success(uri.toString())
+            return
+        }
         if (requestCode != pickRequestCode) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -260,4 +363,59 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    private fun mimeOf(nameOrUri: String): String {
+        val ext = nameOrUri.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    }
+
+    /** 复制到用户选择的 SAF 目录，或系统下载目录（Android 10+ 走 MediaStore）。 */
+    private fun publishToDownloads(source: File, displayName: String, treeUri: String?): String {
+        if (!source.exists()) throw IllegalStateException("源文件不存在")
+        val mime = mimeOf(displayName)
+        if (!treeUri.isNullOrBlank()) {
+            val tree = DocumentFile.fromTreeUri(this, Uri.parse(treeUri))
+                ?: throw IllegalStateException("无法打开保存目录")
+            val target = tree.createFile(mime, displayName)
+                ?: throw IllegalStateException("无法在所选目录创建文件")
+            contentResolver.openOutputStream(target.uri)?.use { out ->
+                source.inputStream().use { it.copyTo(out) }
+            } ?: throw IllegalStateException("无法写入所选目录")
+            return target.uri.toString()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LanPulse")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法写入系统下载目录")
+            contentResolver.openOutputStream(uri)?.use { out ->
+                source.inputStream().use { it.copyTo(out) }
+            } ?: throw IllegalStateException("无法写入系统下载目录")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return uri.toString()
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "LanPulse",
+        )
+        dir.mkdirs()
+        var target = File(dir, displayName)
+        var index = 1
+        while (target.exists()) {
+            val base = displayName.substringBeforeLast('.', displayName)
+            val ext = displayName.substringAfterLast('.', "")
+            target = File(dir, if (ext.isEmpty()) "$base ($index)" else "$base ($index).$ext")
+            index++
+        }
+        source.copyTo(target)
+        return target.absolutePath
+    }
+
 }

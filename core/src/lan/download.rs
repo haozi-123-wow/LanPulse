@@ -99,6 +99,7 @@ async fn download(
     let progress = Arc::new(crate::transfer::Progress::new(
         Arc::clone(&context.transfers),
         task.task_id.clone(),
+        "downloading",
         task.file_size,
         initial,
     ));

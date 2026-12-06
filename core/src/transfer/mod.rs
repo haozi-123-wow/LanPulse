@@ -63,6 +63,8 @@ impl TaskControl {
 pub(crate) struct Progress {
     manager: Arc<TransferManager>,
     task_id: String,
+    /// 进度写库时保持的状态（uploading / downloading），不能写 "running"。
+    status: &'static str,
     total: u64,
     done: AtomicU64,
     last: StdMutex<(Instant, u64)>,
@@ -72,12 +74,14 @@ impl Progress {
     pub(crate) fn new(
         manager: Arc<TransferManager>,
         task_id: String,
+        status: &'static str,
         total: u64,
         initial: u64,
     ) -> Self {
         Self {
             manager,
             task_id,
+            status,
             total,
             done: AtomicU64::new(initial),
             last: StdMutex::new((Instant::now(), initial)),
@@ -100,7 +104,7 @@ impl Progress {
                 .storage
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .update_transfer_state(&self.task_id, "running", done, None);
+                .update_transfer_state(&self.task_id, self.status, done, None);
         }
     }
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../app_state.dart';
@@ -189,6 +190,37 @@ class DeviceListPage extends StatelessWidget {
                       setDialogState(() {});
                     },
                   ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('接收文件保存位置'),
+                  subtitle: Text(
+                    state.settings.saveDirectory ??
+                        (Platform.isAndroid ? '系统下载目录' : '系统下载目录（默认）'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () async {
+                          final picked = await state.pickSaveDirectory();
+                          if (picked != null) setDialogState(() {});
+                        },
+                        child: const Text('选择'),
+                      ),
+                      IconButton(
+                        tooltip: '恢复默认',
+                        onPressed: () async {
+                          await state.resetSaveDirectory();
+                          setDialogState(() {});
+                        },
+                        icon: const Icon(Icons.restart_alt, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
                 DropdownButtonFormField<String>(
                   value: state.settings.defaultSendDeviceId,
                   decoration: const InputDecoration(
@@ -215,6 +247,36 @@ class DeviceListPage extends StatelessWidget {
             ),
           ),
           actions: <Widget>[
+            TextButton(
+              onPressed: () async {
+                final exported = await state.exportIdentity();
+                if (exported == null || !dialogContext.mounted) return;
+                final text = '设备 ID：${exported['deviceId']}\n'
+                    '服务器：${exported['serverUrl']}\n'
+                    '私钥：${exported['privateKey']}';
+                await showDialog<void>(
+                  context: dialogContext,
+                  builder: (context) => AlertDialog(
+                    title: const Text('导出身份（请妥善保管）'),
+                    content: SelectableText(text),
+                    actions: <Widget>[
+                      TextButton(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: text));
+                          Navigator.pop(context);
+                        },
+                        child: const Text('复制'),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('关闭'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+              child: const Text('导出身份'),
+            ),
             if (Platform.isLinux || Platform.isWindows)
               TextButton(
                 onPressed: quitApplication,

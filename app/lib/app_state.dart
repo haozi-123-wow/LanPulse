@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core_api.dart';
+import 'file_picker_service.dart';
 import 'models.dart';
 import 'notification_service.dart';
 import 'secure_store.dart';
@@ -35,6 +38,15 @@ class AppState extends ChangeNotifier {
 
   bool _listening = false;
   bool _refuseReconnect = false;
+
+  /// 本机密钥环里是否已有身份（用于登录页提示）。
+  bool hasStoredIdentity = false;
+  String? storedServerUrl;
+  String? storedDeviceId;
+
+  /// Android 发布到系统下载/SAF 后 taskId -> content URI。
+  final Map<String, String> publishedPaths = <String, String>{};
+  final Set<String> _publishing = <String>{};
 
   /// 已通知过的任务状态，避免同一事件刷屏。
   final Set<String> _notifiedStates = <String>{};
@@ -68,6 +80,9 @@ class AppState extends ChangeNotifier {
       NotificationService.enabled = settings.notificationsEnabled;
       await NotificationService.requestPermission();
       final stored = await _store.read();
+      hasStoredIdentity = stored != null;
+      storedServerUrl = stored?.serverUrl;
+      storedDeviceId = stored?.deviceId;
       if (stored == null) {
         return;
       }
@@ -146,6 +161,95 @@ class AppState extends ChangeNotifier {
       _listen();
       await CoreApi.connectWs();
       await refresh();
+      return null;
+    } catch (error) {
+      lastError = '$error';
+      return lastError;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 导出身份凭据（设备 ID + 私钥），用于换机登录。调用方负责安全展示。
+  Future<Map<String, String>?> exportIdentity() async {
+    final stored = await _store.read();
+    if (stored == null) return null;
+    return <String, String>{
+      'deviceId': stored.deviceId,
+      'privateKey': base64Encode(stored.privateKey),
+      'serverUrl': stored.serverUrl,
+      'name': stored.name,
+    };
+  }
+
+  /// 登录已有设备：用本机或用户导入的私钥向服务端证明身份，不重新注册。
+  Future<String?> login({
+    required String serverUrl,
+    String? deviceId,
+    String? privateKeyBase64,
+    String? name,
+  }) async {
+    if (busy) return '正在处理，请稍候';
+    busy = true;
+    lastError = null;
+    notifyListeners();
+    try {
+      final stored = await _store.read();
+      final keyText = (privateKeyBase64 ?? '').trim();
+      final Uint8List privateKey;
+      if (keyText.isNotEmpty) {
+        final decoded = base64Decode(keyText);
+        if (decoded.length != 32) {
+          return '私钥必须是 32 字节 Ed25519 种子（Base64）';
+        }
+        privateKey = Uint8List.fromList(decoded);
+      } else if (stored != null) {
+        privateKey = stored.privateKey;
+      } else {
+        return '本机没有已保存的设备身份，请粘贴设备 ID 和私钥，或先注册';
+      }
+      final resolvedId = (deviceId ?? '').trim().isNotEmpty
+          ? (deviceId ?? '').trim()
+          : stored?.deviceId;
+      if (resolvedId == null || resolvedId.isEmpty) {
+        return '缺少设备 ID';
+      }
+      final resolvedName = (name ?? '').trim().isNotEmpty
+          ? (name ?? '').trim()
+          : (stored?.name ?? resolvedId);
+      final normalized = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      final uri = Uri.tryParse(normalized);
+      if (uri == null ||
+          !uri.hasAuthority ||
+          (uri.scheme != 'http' && uri.scheme != 'https')) {
+        return '请填写 http:// 或 https:// 开头的完整地址';
+      }
+      await CoreApi.ensureInitialized();
+      identity = await CoreApi.initCore(
+        dataDir: await _dataDir(),
+        serverUrl: normalized,
+        deviceId: resolvedId,
+        name: resolvedName,
+        platform: platform,
+        privateKey: privateKey,
+      );
+      identity = await CoreApi.login();
+      await _store.write(StoredIdentity(
+        privateKey: privateKey,
+        deviceId: resolvedId,
+        serverUrl: normalized,
+        name: identity?.name ?? resolvedName,
+      ));
+      hasStoredIdentity = true;
+      storedServerUrl = normalized;
+      storedDeviceId = resolvedId;
+      _listening = false;
+      _listen();
+      _refuseReconnect = false;
+      await CoreApi.connectWs();
+      await refresh();
+      await refreshTransfers();
       return null;
     } catch (error) {
       lastError = '$error';
@@ -366,6 +470,9 @@ class AppState extends ChangeNotifier {
                   : task)
               .toList(growable: false);
           final task = _findTransfer(taskId);
+          if (task != null && status == 'done') {
+            unawaited(_publishIfNeeded(task));
+          }
           if (task != null && status != null && previous?.status != status) {
             final key = '$taskId:$status';
             if (_notifiedStates.add(key)) {
@@ -500,18 +607,88 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 默认落盘目录：Android 用 App 文档目录，桌面优先 Downloads。
+  /// 接收文件的落盘目录。
+  ///
+  /// - 桌面：用户自定义目录 > 系统下载目录 > 文档/LanPulse。
+  /// - Android：先下载到应用缓存，完成后再通过 MediaStore/SAF 发布到
+  ///   系统下载目录或用户选择的目录；不会把文件留在 data 目录里。
   Future<String> defaultSaveDir() async {
-    if (!Platform.isAndroid) {
-      final downloads = await getDownloadsDirectory();
-      if (downloads != null) return downloads.path;
+    if (Platform.isAndroid) {
+      final base = await getApplicationSupportDirectory();
+      final dir = Directory('${base.path}/lanpulse/incoming');
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      return dir.path;
     }
+    final custom = settings.saveDirectory?.trim();
+    if (custom != null && custom.isNotEmpty) {
+      final dir = Directory(custom);
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      return dir.path;
+    }
+    final downloads = await getDownloadsDirectory();
+    if (downloads != null) return downloads.path;
     final base = await getApplicationDocumentsDirectory();
     final dir = Directory('${base.path}/LanPulse');
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
     return dir.path;
+  }
+
+  /// 选择接收目录；Android 返回 content:// 目录 URI，桌面返回绝对路径。
+  Future<String?> pickSaveDirectory() async {
+    try {
+      final picked = await FilePickerService.pickDirectory();
+      if (picked == null || picked.isEmpty) return null;
+      await updateSettings(settings.copyWith(saveDirectory: picked));
+      return picked;
+    } catch (error) {
+      lastError = '$error';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<void> resetSaveDirectory() async {
+    await updateSettings(settings.copyWith(clearSaveDirectory: true));
+  }
+
+  /// 显示给用户的实际保存位置（Android 发布后是 content URI）。
+  String displayPath(AppTransfer task) =>
+      publishedPaths[task.taskId] ?? task.localPath;
+
+  /// Android 接收完成后发布到系统下载目录/用户选择的 SAF 目录。
+  Future<void> _publishIfNeeded(AppTransfer task) async {
+    if (!Platform.isAndroid ||
+        !task.incoming ||
+        task.status != 'done' ||
+        task.localPath.isEmpty ||
+        task.localPath.startsWith('content://') ||
+        publishedPaths.containsKey(task.taskId) ||
+        !_publishing.add(task.taskId)) {
+      return;
+    }
+    try {
+      const channel = MethodChannel('lanpulse/files');
+      final result = await channel.invokeMethod<String>('publishFile', {
+        'sourcePath': task.localPath,
+        'displayName': task.fileName,
+        'treeUri': settings.saveDirectory,
+      });
+      if (result != null && result.isNotEmpty) {
+        publishedPaths[task.taskId] = result;
+        _notify('接收完成', '${task.fileName} 已保存到下载目录');
+        notifyListeners();
+      }
+    } catch (error) {
+      lastError = '保存到系统下载目录失败：$error';
+    } finally {
+      _publishing.remove(task.taskId);
+    }
   }
 
   /// 发送一批文件（桌面右键/Android 分享可一次多个），返回创建的任务。

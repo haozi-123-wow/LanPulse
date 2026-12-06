@@ -93,3 +93,27 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
 
 > 后台驻留不是系统托盘：Linux 缺少 `ayatana-appindicator` 开发头文件，为避免破坏
 > Linux 构建，本版本使用隐藏窗口 + 设置内退出。
+
+## 构建 Linux 客户端（含 Rust 核心）
+
+`flutter build linux` 不会自动编译/打包 `liblanpulse_core.so`。请使用：
+
+```bash
+cd app
+./tool/build_linux.sh --package
+```
+
+脚本会依次执行 Flutter release 构建、`cargo build --release --lib`，并把
+`core/target/release/liblanpulse_core.so` 复制到 `bundle/lib/` 后再打包。
+
+## 近期交互改动
+
+- **登录**：注册页底部「已有设备？登录」。LanPulse 没有账号密码，身份是设备私钥；
+  本机密钥环已有私钥时只填服务器地址即可，换机器需粘贴设备 ID + 私钥。
+  设备页「传输设置 → 导出身份」可复制凭据。
+- **接收目录**：传输设置里可选自定义目录（Linux/Windows 为绝对路径，Android 为 SAF 目录）。
+  Android 默认先下载到应用缓存，完成后通过 MediaStore 发布到系统下载目录
+  `Download/LanPulse`，不会把文件留在 data 目录。
+- **打开文件**：传输完成的卡片提供「打开」「打开所在文件夹」。
+- **进度**：修复 LAN 传输进度写库状态为 `running` 导致进度条/状态异常的问题；
+  完成时按 100% 展示。

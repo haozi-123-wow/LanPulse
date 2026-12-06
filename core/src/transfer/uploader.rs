@@ -40,6 +40,7 @@ async fn upload_single(
     let progress = Arc::new(Progress::new(
         Arc::clone(manager),
         task_id.to_string(),
+        "uploading",
         task.file_size,
         0,
     ));
@@ -120,6 +121,7 @@ async fn upload_multipart(
     let progress = Arc::new(Progress::new(
         Arc::clone(manager),
         task_id.to_string(),
+        "uploading",
         task.file_size,
         initial_done,
     ));

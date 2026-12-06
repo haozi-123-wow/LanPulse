@@ -23,6 +23,9 @@ Future<IdentityInfo> identityInfo() =>
 Future<IdentityInfo> registerDevice({required RegisterRequest request}) =>
     RustLib.instance.api.crateApiRegisterDevice(request: request);
 
+/// 登录已有设备：用本机私钥取回服务端分组和名册，不重新注册。
+Future<IdentityInfo> login() => RustLib.instance.api.crateApiLogin();
+
 Future<void> connectWs() => RustLib.instance.api.crateApiConnectWs();
 
 Future<void> disconnectWs() => RustLib.instance.api.crateApiDisconnectWs();

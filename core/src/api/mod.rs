@@ -128,6 +128,21 @@ pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
     instance()?.list_transfers()
 }
 
+/// `subscribe_events` 由 Dart 同步调用，调用线程不在 Tokio runtime 内；
+/// 这里持有独立 runtime，避免 “there is no reactor running” panic。
+static EVENT_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn event_runtime() -> &'static tokio::runtime::Runtime {
+    EVENT_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("lanpulse-events")
+            .enable_all()
+            .build()
+            .expect("创建事件 runtime 失败")
+    })
+}
+
 /// 订阅核心事件。
 ///
 /// 事件以 **JSON 字符串** 发送（`kind` 字段区分类型），Dart 侧拿到
@@ -136,7 +151,7 @@ pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
 pub fn subscribe_events(sink: crate::frb_generated::StreamSink<String>) -> Result<(), CoreError> {
     let core = instance()?;
     let mut receiver = core.subscribe();
-    tokio::spawn(async move {
+    event_runtime().spawn(async move {
         loop {
             match receiver.recv().await {
                 Ok(event) => {

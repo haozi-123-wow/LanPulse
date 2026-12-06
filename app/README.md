@@ -29,7 +29,10 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
 - 再次启动：从安全存储读取私钥、设备 ID、服务端地址，自动初始化并重连。
 - 设备列表：本机信息 + 同组设备；在线状态来自 `presence_update`；吊销需二次确认；
   服务端吊销本机后显示「已吊销」并禁止重连（4003）。
-- 事件：Rust 侧以 JSON 字符串回调（`kind` 区分），`AppState` 解析后刷新 UI。
+- 事件：Rust 侧通过 FRB `StreamSink<String>` 推送 JSON（`kind` 区分），
+  Dart 侧监听 `Stream<String>`，`AppState` 解析后刷新 UI。
+- 服务端地址支持 `http://` 与 `https://`（Rust 侧 rustls，使用系统信任根证书；
+  自签名证书会校验失败）。`https://` 对应 `wss://`。
 
 ## Phase 2 传输
 

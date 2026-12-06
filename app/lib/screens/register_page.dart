@@ -80,14 +80,17 @@ class _RegisterPageState extends State<RegisterPage> {
                   controller: _server,
                   decoration: const InputDecoration(
                     labelText: '服务端地址',
-                    hintText: 'http://127.0.0.1:8787',
+                    hintText: 'https://lanpulse.example.com 或 http://192.168.1.10:8787',
                     prefixIcon: Icon(Icons.dns_outlined),
                   ),
                   keyboardType: TextInputType.url,
                   validator: (value) {
                     final text = value?.trim() ?? '';
-                    if (!text.startsWith('http://')) {
-                      return 'Phase 1 请填写 http:// 开头的地址';
+                    final uri = Uri.tryParse(text);
+                    if (uri == null ||
+                        !uri.hasAuthority ||
+                        (uri.scheme != 'http' && uri.scheme != 'https')) {
+                      return '请填写 http:// 或 https:// 开头的完整地址';
                     }
                     return null;
                   },

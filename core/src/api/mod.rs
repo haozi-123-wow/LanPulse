@@ -1,8 +1,8 @@
 //! Flutter/FFI 边界的薄封装。
 //!
-//! 与 `docs/PHASE1_DESIGN.md` §6.3 的 FRB 接口一一对应；差异：`subscribe_events`
-//! 当前接收 Rust 回调而非 `StreamSink<CoreEvent>`（本环境未安装 Flutter/FRB 代码生成），
-//! 接入 FRB 时只需把回调桥接到 `StreamSink`。
+//! 与 `docs/PHASE1_DESIGN.md` §6.3 的 FRB 接口一一对应。`subscribe_events`
+//! 使用 FRB 标准 `StreamSink<String>`（生成代码路径 `crate::frb_generated::StreamSink`），
+//! Dart 侧对应 `Stream<String>`。
 //!
 //! 进程内单例：`init_core` 会重建核心实例，用于首次注册失败后修改
 //! 服务端地址/参数重试（旧实例的 WSS 任务会被主动断开）。
@@ -130,10 +130,9 @@ pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
 
 /// 订阅核心事件。
 ///
-/// 与文档 FRB 版 `StreamSink<CoreEvent>` 的差异：本环境没有 FRB 代码生成，
-/// 为让 FFI 边界保持稳定，这里回调 **JSON 字符串**（`kind` 字段区分事件类型），
-/// Dart 侧用 `jsonDecode` 解析。接入 FRB 后可改成 StreamSink，不影响事件语义。
-/// 返回后订阅在后台运行，随事件通道关闭而结束。
+/// 事件以 **JSON 字符串** 发送（`kind` 字段区分类型），Dart 侧拿到
+/// `Stream<String>` 后用 `jsonDecode` 解析；语义与 `CoreEvent` 一一对应。
+/// 返回后订阅在后台运行，随事件通道关闭或 Dart 侧取消订阅而结束。
 pub fn subscribe_events(sink: crate::frb_generated::StreamSink<String>) -> Result<(), CoreError> {
     let core = instance()?;
     let mut receiver = core.subscribe();

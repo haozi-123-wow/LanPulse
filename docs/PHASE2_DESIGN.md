@@ -54,6 +54,8 @@ COS_BUCKET=lanpulse-relay-1250000000
 COS_REGION=ap-guangzhou
 # 可选：若开启服务端加密（免费）
 COS_SSE_AES256=true
+# 可选：下载走自定义 CDN 域名（上传仍直连 COS 源站）
+# COS_DOWNLOAD_DOMAIN=https://cdn.example.com
 
 # ===== 文件传输策略 =====
 # 单文件最大限制（默认 2GB = 2147483648 字节）

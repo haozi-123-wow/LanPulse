@@ -115,13 +115,19 @@ Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
   `server_url` 现支持 `https://`，WSS 自动对应 `wss://`；本地开发默认 `http://`。
 - **系统代理**：客户端显式 `.no_proxy()`，避免 `HTTP_PROXY=127.0.0.1:7897`
   之类代理破坏局域网直连。
+- **自定义 CDN 下载域名**：可选配置 `COS_DOWNLOAD_DOMAIN=https://cdn.example.com`。
+  上传仍直连 COS 源站；下载时先用源站域名生成带签名的 URL，再只替换域名，
+  完整保留路径与 `q-sign-algorithm/q-signature` 等查询参数，客户端无需改动。
+  腾讯云 CDN 侧需把回源 Host 设为 `<bucket>.cos.<region>.myqcloud.com`，开启
+  “全部参数回源”（不要过滤参数）和 Range 分片回源，私有桶签名即可继续生效。
+  未配置时行为不变。
 
 ## 5. 已知偏差与未验证项（如实说明）
 
 | 项 | 状态 |
 | --- | --- |
 | 真实腾讯云 COS | 代码路径已实现，但本环境无用户凭证，未对真实桶验证 |
-| Flutter UI | 缺少 Flutter SDK / GTK 工具链，`flutter analyze`、`flutter build` 与 FRB codegen 均未执行 |
+| Flutter UI | FRB 代码已生成（`app/lib/src/rust/`、`core/src/frb_generated.rs`），但缺少 Flutter SDK / GTK 工具链，`flutter analyze`、`flutter build` 未执行 |
 | Android 原生 | Manifest 与 `MainActivity.kt` 为源码交付，未在设备/模拟器构建验证 |
 | Windows 集成 | COM DLL、MSIX、ShareTarget、注册表脚本未在 Windows 上编译/安装验证 |
 | 单实例 IPC | Linux 使用 Unix Domain Socket；Windows 用 127.0.0.1 回环端口（Dart 无原生 Named Pipe），端口写入 `%LOCALAPPDATA%\LanPulse\ipc-port`，与设计的 Named Pipe 不同；COM 扩展已统一拉起同目录 exe，由 exe 负责转发 |

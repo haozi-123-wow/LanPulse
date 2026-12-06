@@ -33,6 +33,11 @@ export interface CosConfig {
   sseAes256: boolean;
   /** mock 模式下预签名 URL 的基地址（测试在 listen 后注入） */
   mockBaseUrl: string;
+  /**
+   * 可选：下载走自定义 CDN 域名（如 https://cdn.example.com）。
+   * 上传仍直连 COS 源站；下载只替换预签名 URL 的域名，保留路径与签名参数。
+   */
+  downloadDomain: string;
 }
 
 export interface TransferConfig {
@@ -68,6 +73,21 @@ function intEnv(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
     throw new Error(`环境变量 ${key} 必须是非负整数，当前值：${raw}`);
   }
   return value;
+}
+
+function urlEnv(env: NodeJS.ProcessEnv, key: string): string {
+  const raw = env[key]?.trim();
+  if (!raw) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`环境变量 ${key} 必须是合法 URL，当前值：${raw}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`环境变量 ${key} 只支持 http/https，当前值：${raw}`);
+  }
+  return raw.replace(/\/+$/, '');
 }
 
 function requireEnv(env: NodeJS.ProcessEnv, key: string): string {
@@ -106,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       region: env.COS_REGION?.trim() || 'ap-guangzhou',
       sseAes256: boolEnv(env, 'COS_SSE_AES256', true),
       mockBaseUrl: env.COS_MOCK_BASE_URL?.trim() ?? '',
+      downloadDomain: urlEnv(env, 'COS_DOWNLOAD_DOMAIN'),
     },
     transfer: {
       maxFileSize: intEnv(env, 'TRANSFER_MAX_FILE_SIZE', 2 * 1024 * 1024 * 1024),

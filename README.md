@@ -50,6 +50,8 @@ TEST_MYSQL_DATABASE=lanpulse_test npm test
 ```bash
 # 未配置 COS 凭证时服务端自动使用 Mock COS；配置后走真实私有桶
 COS_SECRET_ID=... COS_SECRET_KEY=... COS_BUCKET=... COS_REGION=... npm run dev
+# 可选：下载走自定义 CDN 域名，签名参数原样保留，详见实现报告
+# COS_DOWNLOAD_DOMAIN=https://cdn.example.com
 
 cd core
 # 先启动服务端（Mock COS，127.0.0.1:8787）

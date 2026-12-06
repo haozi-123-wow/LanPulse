@@ -1,6 +1,7 @@
 import COS from 'cos-nodejs-sdk-v5';
 import type { AppConfig } from '../config.js';
 import { ApiError } from '../errors.js';
+import { applyDownloadDomain } from './download-domain.js';
 import type {
   CosProvider,
   MultipartPart,
@@ -142,8 +143,11 @@ export class RealCosProvider implements CosProvider {
   }
 
   async presignGet(key: string, expiresSec: number): Promise<PresignedGet> {
-    const url = await this.signUrl({ Method: 'GET', Key: key, Expires: expiresSec });
-    return { url, expires_at: Date.now() + expiresSec * 1000 };
+    const originUrl = await this.signUrl({ Method: 'GET', Key: key, Expires: expiresSec });
+    return {
+      url: applyDownloadDomain(originUrl, this.config.cos.downloadDomain),
+      expires_at: Date.now() + expiresSec * 1000,
+    };
   }
 
   async deleteObject(key: string): Promise<void> {

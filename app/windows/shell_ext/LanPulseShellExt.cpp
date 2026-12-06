@@ -97,9 +97,11 @@ class LanPulseSendCommand : public IExplorerCommand {
     // 由它通过 127.0.0.1 回环端口把路径转发给已运行的主进程。
     std::wstring command = L"\"" + LauncherPath() + L"\" --send";
     for (const auto& path : paths) command += L" \"" + path + L"\"";
+    std::vector<wchar_t> cmd_buf(command.begin(), command.end());
+    cmd_buf.push_back(L'\0');
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
       return HRESULT_FROM_WIN32(GetLastError());
     }
     if (pi.hProcess) CloseHandle(pi.hProcess);

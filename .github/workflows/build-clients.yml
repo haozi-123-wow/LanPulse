@@ -2,6 +2,17 @@ name: Build Clients
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: '选择要构建的平台'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+          - android
   push:
     tags:
       - 'v*'
@@ -12,6 +23,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux (x64)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -40,10 +52,15 @@ jobs:
 
       - name: Build Rust core (Linux x64)
         working-directory: core
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64
         run: cargo build --release
 
       - name: Build Flutter Linux app
         working-directory: app
+        env:
+          CFLAGS: -march=x86-64
+          CXXFLAGS: -march=x86-64
         run: |
           flutter config --enable-linux-desktop
           flutter pub get
@@ -63,6 +80,7 @@ jobs:
 
   build-windows:
     name: Build Windows (x64)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'windows'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -119,6 +137,7 @@ jobs:
 
   build-android:
     name: Build Android APK (arm64-v8a)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

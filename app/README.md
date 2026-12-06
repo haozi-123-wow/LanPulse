@@ -73,3 +73,12 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
   `MainActivity.kt` 的选择器、通知与分享代码为源码级交付。
 - Windows：需要 Visual Studio C++ 工具链与 Windows SDK；COM DLL、MSIX、
   Toast 和文件对话框未在 Windows 实机验证。
+
+## 右键发送排障（Linux）
+
+- 升级后需在「设备」页右上角菜单重新执行「安装右键菜单」，旧脚本不会自动更新。
+- 日志在 `~/.local/share/com.lanpulse.lanpulse_app/lanpulse/`：
+  `quick_send.log` 依次应出现 `ipc: try connect`、`forwarded via`、
+  `ipc received`、`overlay shown`；`rightclick-script.log` 记录脚本收到的文件。
+- 若只有 `try connect` 没有 `forwarded`，说明主进程未运行或 socket 路径不一致；
+  若出现 `overlay shown` 但看不到面板，检查主窗口是否被其他窗口完全遮挡。

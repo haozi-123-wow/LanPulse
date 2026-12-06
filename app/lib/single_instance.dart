@@ -19,6 +19,7 @@ class SingleInstance {
         ..._linuxSocketPaths(),
       ];
       for (final socketPath in candidates.toSet()) {
+        _log('try connect $socketPath');
         try {
           final socket = await Socket.connect(
             InternetAddress(socketPath, type: InternetAddressType.unix),
@@ -28,8 +29,10 @@ class SingleInstance {
           socket.write(payload);
           await socket.flush();
           await socket.close();
+          _log('forwarded via $socketPath');
           return true;
-        } catch (_) {
+        } catch (error) {
+          _log('connect failed $socketPath: $error');
           // 尝试下一个候选路径。
         }
       }
@@ -90,6 +93,7 @@ class SingleInstance {
             0,
           );
           _activeLinuxSocket = socketPath;
+          _log('listening at $socketPath');
           // Unix socket 文件权限由 umask 决定，显式收紧到 0600。
           Process.runSync('chmod', ['600', socketPath]);
           server.listen((socket) => _readSocket(socket, accept));
@@ -173,5 +177,23 @@ class SingleInstance {
     final file = File(path);
     await file.parent.create(recursive: true);
     await file.writeAsString('$port');
+  }
+
+  static void _log(String message) {
+    try {
+      final home = Platform.environment['HOME'];
+      if (home == null) return;
+      final dir = Directory(
+        '$home/.local/share/com.lanpulse.lanpulse_app/lanpulse',
+      );
+      dir.createSync(recursive: true);
+      File('${dir.path}/quick_send.log').writeAsStringSync(
+        '${DateTime.now().toIso8601String()} ipc: $message\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {
+      // 日志失败不影响转发。
+    }
   }
 }

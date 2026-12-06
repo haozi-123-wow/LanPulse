@@ -314,7 +314,11 @@ class QuickSendPage extends StatelessWidget {
 class QuickSendOverlay {
   static OverlayEntry? _entry;
 
-  static void show(BuildContext context, AppState state, List<String> files) {
+  static void showOn(
+    OverlayState overlay,
+    AppState state,
+    List<String> files,
+  ) {
     _entry?.remove();
     late OverlayEntry entry;
     entry = OverlayEntry(
@@ -343,7 +347,15 @@ class QuickSendOverlay {
       ),
     );
     _entry = entry;
-    Overlay.of(context, rootOverlay: true).insert(entry);
+    overlay.insert(entry);
+  }
+
+  /// 便捷入口：从任意有 Overlay 祖先的 context 显示。
+  static bool show(BuildContext context, AppState state, List<String> files) {
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return false;
+    showOn(overlay, state, files);
+    return true;
   }
 
   static void hide() {

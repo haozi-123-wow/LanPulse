@@ -19,16 +19,22 @@ class NotificationService {
     if (!enabled) return;
     try {
       if (Platform.isLinux) {
-        final result = await Process.run('notify-send', <String>[
-          '-a',
-          'LanPulse',
-          '-h',
-          'string:x-canonical-private-synchronous:lanpulse',
-          title,
-          body,
-        ]);
-        if (result.exitCode != 0) {
-          throw NotificationUnavailable('notify-send 退出码 ${result.exitCode}');
+        var sent = false;
+        try {
+          final result = await Process.run('notify-send', <String>[
+            '-a',
+            'LanPulse',
+            '-h',
+            'string:x-canonical-private-synchronous:lanpulse',
+            title,
+            body,
+          ]);
+          sent = result.exitCode == 0;
+        } on ProcessException {
+          sent = false;
+        }
+        if (!sent) {
+          await _showLinuxDbus(title, body);
         }
       } else if (Platform.isWindows) {
         await _showWindows(title, body);
@@ -50,6 +56,31 @@ class NotificationService {
       await _channel.invokeMethod<void>('requestPermission');
     } catch (_) {
       // 老系统或原生侧未实现时忽略。
+    }
+  }
+
+  /// 没有 notify-send 时直接走桌面通知 DBus（GNOME/KDE 都实现了该接口）。
+  static Future<void> _showLinuxDbus(String title, String body) async {
+    final result = await Process.run('gdbus', <String>[
+      'call',
+      '--session',
+      '--dest',
+      'org.freedesktop.Notifications',
+      '--object-path',
+      '/org/freedesktop/Notifications',
+      '--method',
+      'org.freedesktop.Notifications.Notify',
+      'LanPulse',
+      'uint32 0',
+      '',
+      title,
+      body,
+      '[]',
+      '{}',
+      '5000',
+    ]);
+    if (result.exitCode != 0) {
+      throw NotificationUnavailable('桌面通知 DBus 不可用');
     }
   }
 

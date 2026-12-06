@@ -121,6 +121,30 @@ Mock COS（与真实 COS 相同的预签名/分片/Range HTTP 语义）。
 - **未验证项**：Windows Toast/COM、Android 选择器与通知需在目标系统实机验证；
   Linux 已通过 `flutter analyze` 与 `flutter build linux --release`。
 
+### 3.3 Linux 右键发送无反应修复
+
+实测「右键发送没有反应」的根因有两个，均已修复：
+
+1. `QuickSendOverlay.show` 原来用 `Overlay.of(appNavigatorKey.currentContext)`。
+   Navigator 的 context 不是 Overlay 的后代，`Overlay.of` 返回 null 并抛
+   `Null check operator used on a null value`，浮层根本没有插入。现在改为
+   `QuickSendOverlay.showOn(appNavigatorKey.currentState!.overlay, ...)`，
+   `show(context)` 仅作为兼容入口并返回是否成功。
+2. 主进程收到 IPC 后先 `await windowManager.show()/focus()` 再显示浮层，
+   窗口管理器卡住时整条链路停住。现在先插入浮层，再异步置前，并对
+   `show/focus` 各加 500ms 超时。
+
+排障日志（反馈问题时附带）：
+
+- `~/.local/share/com.lanpulse.lanpulse_app/lanpulse/quick_send.log`：
+  `ipc: try connect ...`、`forwarded via ...`、`ipc received=...`、
+  `overlay shown`。出现 `overlay shown` 说明浮层已插入。
+- `~/.local/share/com.lanpulse.lanpulse_app/lanpulse/rightclick-script.log`：
+  Nautilus 脚本实际传入的文件数与启动命令。
+
+升级客户端后需要重新执行设备页菜单中的「安装右键菜单」，让脚本更新为带日志、
+`nohup` 分离的版本；旧安装文件不会被自动覆盖。
+
 ## 4. 关键实现说明
 
 - **Mock COS**：未配置 `COS_SECRET_*` 时自动使用，预签名 URL 指向

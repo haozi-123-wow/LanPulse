@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ final GlobalKey<ScaffoldMessengerState> appMessengerKey =
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  _logQuickSend('start args=$args');
 
   final sendIndex = args.indexOf('--send');
   final sendFiles = sendIndex >= 0
@@ -29,12 +31,18 @@ Future<void> main(List<String> args) async {
 
   // 已有主进程：把文件交给它，当前进程立即退出（避免多开抢 SQLite/顶号）。
   if (sendFiles.isNotEmpty && await SingleInstance.tryForward(sendFiles)) {
+    _logQuickSend('forwarded files=$sendFiles');
     exit(0);
   }
+  _logQuickSend('no running instance, files=$sendFiles');
 
   final compact = sendFiles.isNotEmpty && !Platform.isAndroid;
   if (compact) {
-    await _setupQuickWindow();
+    try {
+      await _setupQuickWindow();
+    } catch (error) {
+      _logQuickSend('quick window setup failed: $error');
+    }
   }
 
   final state = AppState();
@@ -44,17 +52,58 @@ Future<void> main(List<String> args) async {
     messenger.showSnackBar(SnackBar(content: Text('$title：$body')));
   };
   await state.bootstrap();
-  await SingleInstance.listen((batch) {
+  await SingleInstance.listen((batch) async {
     final paths = batch.where((path) => File(path).existsSync()).toList();
+    _logQuickSend('ipc received=${batch.length} existing=${paths.length}');
     if (paths.isEmpty) return;
-    final context = appNavigatorKey.currentContext;
-    if (context != null && state.bootstrapped) {
-      QuickSendOverlay.show(context, state, paths);
+    final overlay = appNavigatorKey.currentState?.overlay;
+    if (overlay != null && state.bootstrapped) {
+      QuickSendOverlay.showOn(overlay, state, paths);
+      _logQuickSend('overlay shown');
+      // 浮层先插入；置前失败/超时不能阻塞发送面板。
+      unawaited(_raiseWindow());
     } else {
       state.enqueueShareFiles(paths);
+      NotificationService.show('LanPulse', '收到 ${paths.length} 个文件，请在传输页选择设备发送');
+      _logQuickSend('queued pending share (overlay=$overlay bootstrapped=${state.bootstrapped})');
     }
   });
   runApp(LanPulseApp(state: state, quickSendFiles: sendFiles));
+}
+
+/// 把主窗口带到前台；窗口管理器卡住时最多等 1 秒，不影响浮层。
+Future<void> _raiseWindow() async {
+  if (Platform.isAndroid) return;
+  try {
+    await windowManager
+        .show()
+        .timeout(const Duration(milliseconds: 500));
+    await windowManager
+        .focus()
+        .timeout(const Duration(milliseconds: 500));
+  } catch (error) {
+    _logQuickSend('focus failed: $error');
+  }
+}
+
+/// 记录右键发送链路，便于用户反馈“右键没反应”时定位。
+void _logQuickSend(String message) {
+  if (Platform.isAndroid) return;
+  try {
+    final home = Platform.environment['HOME'];
+    if (home == null) return;
+    final dir = Directory(
+      '$home/.local/share/com.lanpulse.lanpulse_app/lanpulse',
+    );
+    dir.createSync(recursive: true);
+    File('${dir.path}/quick_send.log').writeAsStringSync(
+      '${DateTime.now().toIso8601String()} $message\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } catch (_) {
+    // 日志失败不能影响发送。
+  }
 }
 
 /// 右键发送独立小窗：无边框感、置顶、右下角、不可调整大小。
@@ -74,6 +123,7 @@ Future<void> _setupQuickWindow() async {
     await windowManager.setAlignment(Alignment.bottomRight);
     await windowManager.setAlwaysOnTop(true);
     await windowManager.show();
+    await windowManager.setSize(const Size(448, 380));
     await windowManager.focus();
   });
 }

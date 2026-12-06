@@ -153,9 +153,12 @@ class LanPulseSendExtension(GObject.GObject, Nautilus.MenuProvider):
 ''',
       '$home/.local/share/nautilus/scripts/通过LanPulse发送': '''#!/bin/sh
 # Nautilus 零依赖降级：右键 → 脚本。
+LOG="\$HOME/.local/share/com.lanpulse.lanpulse_app/lanpulse/rightclick-script.log"
+mkdir -p "\$(dirname "\$LOG")" 2>/dev/null
+printf '%s files=%s\\n' "\$(date -Iseconds)" "\$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS" >>"\$LOG" 2>/dev/null
 IFS='
 '
-"$quoted" --send \$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS
+nohup "$quoted" --send \$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS >>"\$LOG" 2>&1 &
 ''',
       '$home/.local/share/kio/servicemenus/lanpulse-send.desktop': '''
 [Desktop Entry]

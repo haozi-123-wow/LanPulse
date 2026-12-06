@@ -87,3 +87,15 @@ pub struct TransferTaskInfo {
     pub created_at: i64,
     pub updated_at: i64,
 }
+
+/// Phase 3：对端当前选路结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerRouteInfo {
+    pub device_id: String,
+    /// lan / wan / offline
+    pub mode: String,
+    pub rtt_ms: Option<u32>,
+    pub ip: Option<String>,
+    pub port: Option<u16>,
+    pub last_ok_at: Option<i64>,
+}

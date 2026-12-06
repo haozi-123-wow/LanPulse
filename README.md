@@ -1,14 +1,14 @@
 # LanPulse
 
-Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权** 与 **Phase 2：COS 中转文件传输 + 三端快捷发送**。
+Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权**、**Phase 2：COS 中转文件传输 + 三端快捷发送**、**Phase 3：局域网直连 + 桌面后台驻留**。
 
 ## 目录
 
 | 目录 | 内容 |
 | --- | --- |
-| `docs/` | 架构、Phase 1/2 详细设计与实现报告 |
+| `docs/` | 架构、Phase 1/2/3 详细设计与实现报告 |
 | `server/` | Node.js 20 + Fastify + `ws` + MySQL 服务端 |
-| `core/` | Rust 共享核心库（Ed25519、本地 SQLite、HTTP/WSS、COS 断点传输引擎） |
+| `core/` | Rust 共享核心库（Ed25519、本地 SQLite、HTTP/WSS、COS 断点传输、LAN TLS 直连） |
 | `app/` | Flutter 客户端（注册/设备/传输、系统文件选择器、通知、三端分享） |
 
 ## 快速开始（服务端）
@@ -67,6 +67,27 @@ cargo test --test transfer_server -- --ignored
   右下角显示非模态浮层，可选择目标设备并设为默认；Linux/Windows/Android
   系统右键与分享入口源码详见 `app/` 与实现报告。
 
+## Phase 3：局域网直连
+
+设计与实现报告：[PHASE3_DESIGN.md](docs/PHASE3_DESIGN.md)、
+[PHASE3_IMPLEMENTATION.md](docs/PHASE3_IMPLEMENTATION.md)。
+
+- 本地 HTTPS（47821）+ 自签证书指纹固定；请求复用 Phase 1 Ed25519 签名。
+- UDP 47820 广播发现 + TCP/TLS 探测 RTT；失败退避 2.5s×2 → 10/30/60/120s。
+- 有 LAN 路由时文件走本地 Range 分片直传（8MB × 2 并发、断点续传、SHA-256），
+  失败或断网自动回退 COS。
+- 设备页显示「局域网 RTT」；桌面端关闭窗口可选驻留后台，设置内退出，
+  二次启动会唤起已有实例；Linux/Windows 提供最小化按钮。
+
+```bash
+cd core
+# 先启动服务端（Mock COS，127.0.0.1:8787）
+cargo test --test lan_server -- --ignored          # LAN 12MB 直传
+cargo test --test integration_server -- --ignored --test-threads=1
+```
+
+排障变量：`LANPULSE_DISABLE_LAN=1` 可临时关闭 LAN 直连，强制全部走 COS。
+
 ## Rust 核心库
 
 ```bash
@@ -104,7 +125,7 @@ WSS 鉴权、Envelope 投递、吊销踢下线、吊销后拒绝同步、旧名�
 - 本地验证数据库为 **MariaDB 11.8**（SQL 与 `server/sql/001_init.sql` 按 MySQL 5.7 兼容写法编写），
   未在真实 MySQL 5.7 上复测。
 - Phase 2 已为核心库启用 `rustls`（ring provider，无需 cmake/OpenSSL），
-  `https://` / `wss://` 可用；服务端本身仍未内置 TLS 证书，局域网 TLS 属 Phase 3。
+  `https://` / `wss://` 可用；服务端本身仍未内置 TLS 证书。局域网直连已在 Phase 3 实现（本地自签 TLS + 指纹固定）。
 - 本环境无 Flutter/FRB codegen，`app/lib/src/rust/*` 需在有 Flutter 的机器上生成；
   `subscribe_events` 以 JSON 字符串回调代替 `StreamSink<CoreEvent>`（语义一致，见 `core/src/api/mod.rs`）。
 - 安全上比文档更严格：注册请求同样校验时间窗与 `nonce`；禁止吊销本机自身（返回 `FORBIDDEN`）。

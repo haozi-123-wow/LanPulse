@@ -82,3 +82,14 @@ flutter run -d linux                   # 或 flutter run -d <android-device>
   `ipc received`、`overlay shown`；`rightclick-script.log` 记录脚本收到的文件。
 - 若只有 `try connect` 没有 `forwarded`，说明主进程未运行或 socket 路径不一致；
   若出现 `overlay shown` 但看不到面板，检查主窗口是否被其他窗口完全遮挡。
+
+## Phase 3 桌面行为
+
+- 设备页会显示每个对端的连接方式：`局域网 12ms` 或 `WAN`。
+- Windows/Linux 可关闭窗口后继续在后台运行：`传输设置` 中打开「关闭窗口后驻留后台」，
+  关闭按钮会隐藏窗口；再次启动程序会唤起已有实例。退出请用「传输设置」里的
+  「退出 LanPulse」。
+- 设备页与传输页标题栏提供最小化按钮（Linux/Windows）。
+
+> 后台驻留不是系统托盘：Linux 缺少 `ayatana-appindicator` 开发头文件，为避免破坏
+> Linux 构建，本版本使用隐藏窗口 + 设置内退出。

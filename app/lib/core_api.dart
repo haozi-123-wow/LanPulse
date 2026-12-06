@@ -90,6 +90,21 @@ class CoreApi {
     return peers.map(_peer).toList(growable: false);
   }
 
+  static Future<void> triggerLanDiscovery() => rust.triggerLanDiscovery();
+
+  static Future<List<AppRoute>> getPeerRoutes() async {
+    final routes = await rust.getPeerRoutes();
+    return routes
+        .map((route) => AppRoute(
+              deviceId: route.deviceId,
+              mode: route.mode,
+              rttMs: route.rttMs,
+              ip: route.ip,
+              port: route.port,
+            ))
+        .toList(growable: false);
+  }
+
   static Future<void> revokeDevice(String deviceId) =>
       rust.revokeDevice(deviceId: deviceId);
 

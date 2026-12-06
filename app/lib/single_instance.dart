@@ -9,9 +9,9 @@ import 'dart:io';
 /// 端口号写入 %LOCALAPPDATA%\LanPulse\ipc-port（Dart 无原生 Named Pipe 支持，
 /// 以本地回环端口作为等价实现，见 README 的说明）。
 class SingleInstance {
-  static Future<bool> tryForward(List<String> files) async {
-    if (files.isEmpty) return false;
-    final payload = jsonEncode({'files': files});
+  static Future<bool> tryForward(List<String> files, {bool show = false}) async {
+    if (files.isEmpty && !show) return false;
+    final payload = jsonEncode({'files': files, 'show': show});
 
     if (Platform.isLinux) {
       final candidates = <String>[
@@ -61,8 +61,9 @@ class SingleInstance {
 
   /// 主进程监听；300ms 滑动窗口把多选右键的多次启动聚合成一个批次。
   static Future<ServerSocket> listen(
-    void Function(List<String> files) onBatch,
-  ) async {
+    void Function(List<String> files) onBatch, {
+    void Function()? onShow,
+  }) async {
     final buffer = <String>[];
     Timer? debounce;
     void accept(List<String> files) {
@@ -96,7 +97,7 @@ class SingleInstance {
           _log('listening at $socketPath');
           // Unix socket 文件权限由 umask 决定，显式收紧到 0600。
           Process.runSync('chmod', ['600', socketPath]);
-          server.listen((socket) => _readSocket(socket, accept));
+          server.listen((socket) => _readSocket(socket, accept, onShow));
           return server;
         } catch (error) {
           lastError = error;
@@ -107,17 +108,24 @@ class SingleInstance {
 
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     await _writeWindowsPort(server.port);
-    server.listen((socket) => _readSocket(socket, accept));
+    server.listen((socket) => _readSocket(socket, accept, onShow));
     return server;
   }
 
-  static void _readSocket(Socket socket, void Function(List<String>) accept) {
+  static void _readSocket(
+    Socket socket,
+    void Function(List<String>) accept,
+    void Function()? onShow,
+  ) {
     final chunks = <int>[];
     socket.listen(
       chunks.addAll,
       onDone: () {
         try {
           final decoded = jsonDecode(utf8.decode(chunks));
+          if (decoded is Map && decoded['show'] == true) {
+            onShow?.call();
+          }
           if (decoded is Map && decoded['files'] is List) {
             accept(
               (decoded['files'] as List)

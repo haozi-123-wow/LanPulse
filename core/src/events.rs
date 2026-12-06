@@ -35,6 +35,11 @@ pub enum CoreEvent {
         roster_version: u64,
     },
     /// 信令投递失败（对端离线/不存在/无权限）
+    RouteChanged {
+        device_id: String,
+        mode: String,
+        rtt_ms: Option<u32>,
+    },
     DeliveryFailed {
         ref_id: String,
         reason: String,

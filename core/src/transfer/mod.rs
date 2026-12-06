@@ -112,10 +112,10 @@ impl Progress {
 
 /// 传输调度器：负责任务落库、取消/暂停控制、进度事件与状态迁移。
 pub struct TransferManager {
-    api: Arc<ApiClient>,
-    storage: Arc<StdMutex<Storage>>,
-    events: broadcast::Sender<CoreEvent>,
-    controls: StdMutex<HashMap<String, Arc<TaskControl>>>,
+    pub(crate) api: Arc<ApiClient>,
+    pub(crate) storage: Arc<StdMutex<Storage>>,
+    pub(crate) events: broadcast::Sender<CoreEvent>,
+    pub(crate) controls: StdMutex<HashMap<String, Arc<TaskControl>>>,
 }
 
 impl TransferManager {
@@ -144,7 +144,7 @@ impl TransferManager {
         Ok(self.storage().get_transfer_task(task_id)?)
     }
 
-    fn emit_state(
+    pub(crate) fn emit_state(
         &self,
         task_id: &str,
         status: &str,
@@ -168,7 +168,7 @@ impl TransferManager {
         });
     }
 
-    fn update_state(
+    pub(crate) fn update_state(
         &self,
         task_id: &str,
         status: &str,
@@ -192,7 +192,7 @@ impl TransferManager {
         Ok(task)
     }
 
-    fn register_control(&self, task_id: &str) -> Arc<TaskControl> {
+    pub(crate) fn register_control(&self, task_id: &str) -> Arc<TaskControl> {
         let (cancel_tx, _) = watch::channel(false);
         let control = Arc::new(TaskControl {
             paused: AtomicBool::new(false),
@@ -206,7 +206,7 @@ impl TransferManager {
         control
     }
 
-    fn control(&self, task_id: &str) -> Option<Arc<TaskControl>> {
+    pub(crate) fn control(&self, task_id: &str) -> Option<Arc<TaskControl>> {
         self.controls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -221,7 +221,7 @@ impl TransferManager {
             .remove(task_id);
     }
 
-    fn cleanup_source(&self, task: &TransferTaskInfo) {
+    pub(crate) fn cleanup_source(&self, task: &TransferTaskInfo) {
         if task.cleanup_source == 1 && task.direction == "send" && !task.local_path.is_empty() {
             if let Err(error) = std::fs::remove_file(&task.local_path) {
                 tracing::warn!(%error, path = %task.local_path, "清理分享缓存失败");
@@ -566,6 +566,24 @@ impl TransferManager {
                 .map(|t| t.done_bytes)
                 .unwrap_or(0);
             let _ = self.update_state(task_id, "done", done, None);
+        }
+    }
+    /// 对端被吊销：立即取消与它的运行中任务，避免继续发送文件。
+    pub(crate) fn on_peer_revoked(&self, peer_device_id: &str) {
+        let tasks = self.list().unwrap_or_default();
+        for task in tasks {
+            if task.peer_device_id != peer_device_id {
+                continue;
+            }
+            self.signal_cancel(&task.task_id);
+            if task.direction == "send" {
+                self.update_state(
+                    task.task_id.as_str(),
+                    "failed",
+                    task.done_bytes,
+                    Some("对端已吊销"),
+                );
+            }
         }
     }
 }

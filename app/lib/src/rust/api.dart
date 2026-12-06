@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `event_json`, `instance`, `slot`, `ws_state_name`
+// These functions are ignored because they are not marked as `pub`: `event_json`, `event_runtime`, `instance`, `slot`, `ws_state_name`
 
 /// 初始化/重建核心（打开本地库、加载身份、生成证书）。
 ///
@@ -74,9 +74,14 @@ Future<List<TransferTaskInfo>> listTransfers() =>
 
 /// 订阅核心事件。
 ///
-/// 与文档 FRB 版 `StreamSink<CoreEvent>` 的差异：本环境没有 FRB 代码生成，
-/// 为让 FFI 边界保持稳定，这里回调 **JSON 字符串**（`kind` 字段区分事件类型），
-/// Dart 侧用 `jsonDecode` 解析。接入 FRB 后可改成 StreamSink，不影响事件语义。
-/// 返回后订阅在后台运行，随事件通道关闭而结束。
+/// 事件以 **JSON 字符串** 发送（`kind` 字段区分类型），Dart 侧拿到
+/// `Stream<String>` 后用 `jsonDecode` 解析；语义与 `CoreEvent` 一一对应。
+/// 返回后订阅在后台运行，随事件通道关闭或 Dart 侧取消订阅而结束。
+Future<void> triggerLanDiscovery() =>
+    RustLib.instance.api.crateApiTriggerLanDiscovery();
+
+Future<List<PeerRouteInfo>> getPeerRoutes() =>
+    RustLib.instance.api.crateApiGetPeerRoutes();
+
 Stream<String> subscribeEvents() =>
     RustLib.instance.api.crateApiSubscribeEvents();

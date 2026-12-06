@@ -18,6 +18,7 @@ class AppState extends ChangeNotifier {
 
   AppIdentity? identity;
   List<AppPeer> peers = const [];
+  Map<String, AppRoute> routes = const {};
   List<AppTransfer> transfers = const [];
   final Set<String> _online = <String>{};
 
@@ -285,6 +286,18 @@ class AppState extends ChangeNotifier {
           identity = current.copyWith(rosterVersion: version);
         }
         break;
+      case 'route_changed':
+        final routed = event['device_id'] as String? ?? '';
+        if (routed.isNotEmpty) {
+          final next = Map<String, AppRoute>.from(routes);
+          next[routed] = AppRoute(
+            deviceId: routed,
+            mode: event['mode'] as String? ?? 'offline',
+            rttMs: event['rtt_ms'] as int?,
+          );
+          routes = next;
+          notifyListeners();
+        }
       case 'presence_changed':
         final deviceId = event['device_id'] as String?;
         final online = event['online'] as bool? ?? false;
@@ -460,6 +473,18 @@ class AppState extends ChangeNotifier {
     await updateSettings(settings.copyWith(autoAcceptPeers: next));
   }
 
+  Future<void> setCloseToBackground(bool enabled) async {
+    await updateSettings(settings.copyWith(closeToBackground: enabled));
+  }
+
+  Future<void> refreshRoutes() async {
+    try {
+      final list = await CoreApi.getPeerRoutes();
+      routes = {for (final route in list) route.deviceId: route};
+    } catch (_) {
+      // 服务端/核心不支持时保持空表。
+    }
+  }
   Future<void> setNotificationsEnabled(bool enabled) async {
     await updateSettings(settings.copyWith(notificationsEnabled: enabled));
   }
@@ -585,6 +610,8 @@ class AppState extends ChangeNotifier {
   Future<void> refresh() async {
     try {
       await CoreApi.syncRoster();
+      await CoreApi.triggerLanDiscovery();
+      await refreshRoutes();
       final local = await CoreApi.listLocalPeers();
       peers = local
           .map((peer) => peer.copyWith(online: _online.contains(peer.deviceId)))

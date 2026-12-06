@@ -8,6 +8,7 @@ class AppSettings {
     this.autoAcceptAll = false,
     this.autoAcceptPeers = const [],
     this.notificationsEnabled = true,
+    this.closeToBackground = true,
   });
 
   /// 右键/分享发送时默认选中的设备。
@@ -22,6 +23,9 @@ class AppSettings {
   /// 是否发送系统通知。
   final bool notificationsEnabled;
 
+  /// 桌面端关闭窗口时是否隐藏到后台继续运行。
+  final bool closeToBackground;
+
   bool shouldAutoAccept(String deviceId) =>
       autoAcceptAll || autoAcceptPeers.contains(deviceId);
 
@@ -31,6 +35,7 @@ class AppSettings {
     bool? autoAcceptAll,
     List<String>? autoAcceptPeers,
     bool? notificationsEnabled,
+    bool? closeToBackground,
   }) {
     return AppSettings(
       defaultSendDeviceId: clearDefaultSendDevice
@@ -39,6 +44,7 @@ class AppSettings {
       autoAcceptAll: autoAcceptAll ?? this.autoAcceptAll,
       autoAcceptPeers: autoAcceptPeers ?? this.autoAcceptPeers,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
+      closeToBackground: closeToBackground ?? this.closeToBackground,
     );
   }
 
@@ -51,6 +57,7 @@ class AppSettings {
           ? peers.whereType<String>().toList(growable: false)
           : const [],
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+      closeToBackground: json['closeToBackground'] as bool? ?? true,
     );
   }
 
@@ -59,6 +66,7 @@ class AppSettings {
         'autoAcceptAll': autoAcceptAll,
         'autoAcceptPeers': autoAcceptPeers,
         'notificationsEnabled': notificationsEnabled,
+        'closeToBackground': closeToBackground,
       };
 }
 

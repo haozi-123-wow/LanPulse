@@ -12,6 +12,7 @@ pub mod error;
 pub mod events;
 pub mod frb_generated;
 pub mod http_client;
+pub mod lan;
 pub mod models;
 pub mod storage;
 pub mod transfer;
@@ -20,7 +21,8 @@ pub use crate::core::{Core, WS_BACKOFF_MS};
 pub use crate::error::CoreError;
 pub use crate::events::{CoreEvent, WsState};
 pub use crate::models::{
-    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest, TransferTaskInfo,
+    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, PeerRouteInfo, RegisterRequest,
+    TransferTaskInfo,
 };
 pub use crate::transfer::TransferManager;
 

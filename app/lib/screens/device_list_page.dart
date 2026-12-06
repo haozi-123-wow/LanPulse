@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../app_state.dart';
 import '../models.dart';
 import '../shortcut_installer.dart';
+import '../window_lifecycle.dart';
 
 /// 设备列表页：本机信息、同组设备、在线状态、吊销与连接状态。
 class DeviceListPage extends StatelessWidget {
@@ -176,6 +178,17 @@ class DeviceListPage extends StatelessWidget {
                     setDialogState(() {});
                   },
                 ),
+                if (Platform.isLinux || Platform.isWindows)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('关闭窗口后驻留后台'),
+                    subtitle: const Text('关闭主窗口时继续接收文件；再次启动会唤醒窗口'),
+                    value: state.settings.closeToBackground,
+                    onChanged: (value) async {
+                      await state.setCloseToBackground(value);
+                      setDialogState(() {});
+                    },
+                  ),
                 DropdownButtonFormField<String>(
                   value: state.settings.defaultSendDeviceId,
                   decoration: const InputDecoration(
@@ -202,6 +215,11 @@ class DeviceListPage extends StatelessWidget {
             ),
           ),
           actions: <Widget>[
+            if (Platform.isLinux || Platform.isWindows)
+              TextButton(
+                onPressed: quitApplication,
+                child: const Text('退出 LanPulse'),
+              ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('关闭'),
@@ -210,6 +228,19 @@ class DeviceListPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _peerSubtitle(AppPeer peer) {
+    final route = state.routes[peer.deviceId];
+    final online = peer.online ? '在线' : '离线';
+    if (route?.isLan == true) {
+      final rtt = route?.rttMs;
+      return '$online · 局域网${rtt == null ? '' : ' ${rtt}ms'} · ${peer.deviceId}';
+    }
+    if (peer.online && peer.isActive) {
+      return '$online · WAN · ${peer.deviceId}';
+    }
+    return '$online · ${peer.deviceId}';
   }
 
   Future<void> _installShortcuts(BuildContext context, bool install) async {
@@ -251,6 +282,12 @@ class DeviceListPage extends StatelessWidget {
             onPressed: state.revoked || state.busy ? null : state.toggleConnection,
             icon: Icon(state.connected ? Icons.link_off : Icons.link),
           ),
+          if (Platform.isLinux || Platform.isWindows)
+            IconButton(
+              tooltip: '最小化',
+              onPressed: () => windowManager.minimize(),
+              icon: const Icon(Icons.minimize),
+            ),
           if (Platform.isLinux || Platform.isWindows)
             PopupMenuButton<String>(
               tooltip: '快捷发送集成',
@@ -324,9 +361,7 @@ class DeviceListPage extends StatelessWidget {
                     ),
                   ),
                   title: Text(peer.name),
-                  subtitle: Text(
-                    '${peer.online ? '在线' : '离线'} · ${peer.deviceId}',
-                  ),
+                  subtitle: Text(_peerSubtitle(peer)),
                   onLongPress: () => _showPeerMenu(context, peer),
                   trailing: peer.isActive
                       ? IconButton(

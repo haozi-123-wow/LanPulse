@@ -82,6 +82,35 @@ class AppPeer {
 }
 
 /// 传输任务（收/发），字段与 Rust `TransferTaskInfo` 及 WSS 事件 JSON 对齐。
+/// 当前设备到对端的首选路径（Phase 3）。
+class AppRoute {
+  const AppRoute({
+    required this.deviceId,
+    required this.mode,
+    this.rttMs,
+    this.ip,
+    this.port,
+  });
+
+  final String deviceId;
+  final String mode;
+  final int? rttMs;
+  final String? ip;
+  final int? port;
+
+  bool get isLan => mode == 'lan';
+
+  factory AppRoute.fromJson(Map<String, dynamic> json) => AppRoute(
+        deviceId: json['device_id'] as String? ??
+            json['deviceId'] as String? ??
+            '',
+        mode: json['mode'] as String? ?? 'offline',
+        rttMs: (json['rtt_ms'] as int?) ?? (json['rttMs'] as int?),
+        ip: json['ip'] as String?,
+        port: json['port'] as int?,
+      );
+}
+
 class AppTransfer {
   const AppTransfer({
     required this.taskId,

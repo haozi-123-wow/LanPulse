@@ -79,6 +79,7 @@ pub struct Core {
     api: Arc<ApiClient>,
     events: broadcast::Sender<CoreEvent>,
     transfers: Arc<TransferManager>,
+    lan: Arc<crate::lan::LanManager>,
     ws_out: Mutex<Option<mpsc::Sender<Message>>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
     ws_task: Mutex<Option<JoinHandle<()>>>,
@@ -178,6 +179,28 @@ impl Core {
             Arc::clone(&storage),
             events.clone(),
         ));
+        let cert_dir = std::path::Path::new(&config.data_dir).join("certs");
+        let lan = Arc::new(crate::lan::LanManager::new(
+            &identity.device_id,
+            &identity.group_id,
+            identity.cert_fp.as_deref().unwrap_or_default(),
+            key.clone(),
+            &cert_dir.join("lanpulse-cert.pem").to_string_lossy(),
+            &cert_dir.join("lanpulse-key.pem").to_string_lossy(),
+            Arc::clone(&storage),
+            Arc::clone(&transfers),
+            events.clone(),
+            120_000,
+        ));
+        // 集成测试/排障时可临时关闭局域网直连，强制全部走 COS 中转。
+        let lan_disabled = std::env::var("LANPULSE_DISABLE_LAN")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !lan_disabled {
+            if let Err(error) = lan.start().await {
+                tracing::warn!(%error, "局域网服务启动失败");
+            }
+        }
 
         Ok(Self {
             identity: RwLock::new(identity),
@@ -186,6 +209,7 @@ impl Core {
             api,
             events,
             transfers,
+            lan,
             ws_out: Mutex::new(None),
             ws_cancel: Mutex::new(None),
             ws_task: Mutex::new(None),
@@ -285,8 +309,7 @@ impl Core {
             return Err(CoreError::Revoked);
         }
         let identity = self.identity.read().await.clone();
-        let result = self.api.get_devices(identity.roster_version).await;
-        let data = match result {
+        let data = match self.api.get_devices(identity.roster_version).await {
             Ok(data) => data,
             Err(error) if error.is_revoked() => {
                 self.mark_revoked().await;
@@ -294,12 +317,10 @@ impl Core {
             }
             Err(error) => return Err(error),
         };
-
-        let changed = data["changed"].as_bool().unwrap_or(false);
-        if changed {
+        if data["changed"].as_bool().unwrap_or(false) {
             self.apply_roster(&data).await
         } else {
-            Ok(self.storage().list_peers()?)
+            self.storage().list_peers()
         }
     }
 
@@ -322,6 +343,7 @@ impl Core {
             roster_version: server_version,
             devices: peers.clone(),
         });
+        self.lan.trigger_discovery();
         Ok(peers)
     }
 
@@ -361,6 +383,18 @@ impl Core {
         local_path: &str,
         cleanup_source: bool,
     ) -> Result<TransferTaskInfo, CoreError> {
+        if self.lan.route(to_device_id).await.is_some() {
+            match self
+                .lan
+                .send_file(to_device_id, local_path, cleanup_source)
+                .await
+            {
+                Ok(task) => return Ok(task),
+                Err(error) => {
+                    tracing::warn!(%error, "局域网发送失败，回退 COS");
+                }
+            }
+        }
         self.transfers
             .send_file(to_device_id, local_path, cleanup_source)
             .await
@@ -371,7 +405,15 @@ impl Core {
         task_id: &str,
         save_dir: &str,
     ) -> Result<TransferTaskInfo, CoreError> {
-        self.transfers.accept_file(task_id, save_dir).await
+        let task = self
+            .transfers
+            .get(task_id)?
+            .ok_or_else(|| CoreError::InvalidArgument("本地没有该任务，请先同步待收列表".into()))?;
+        if task.transport == "lan" {
+            self.lan.accept_file(&task, save_dir).await
+        } else {
+            self.transfers.accept_file(task_id, save_dir).await
+        }
     }
 
     pub async fn pause_transfer(self: &Arc<Self>, task_id: &str) -> Result<(), CoreError> {
@@ -386,7 +428,16 @@ impl Core {
         self.transfers.cancel(task_id).await
     }
 
+    pub fn trigger_lan_discovery(&self) {
+        self.lan.trigger_discovery();
+    }
+
+    pub async fn peer_routes(&self) -> Vec<crate::models::PeerRouteInfo> {
+        self.lan.routes().await
+    }
+
     pub async fn sync_incoming_transfers(&self) -> Result<Vec<TransferTaskInfo>, CoreError> {
+        self.lan.trigger_discovery();
         self.transfers.sync_incoming().await
     }
 
@@ -617,8 +668,16 @@ impl Core {
                 }
             }
         });
+        // 先公布局域网候选地址，再通知已连接，确保对端同步到新端口。
+        let endpoints = crate::lan::discovery::lan_endpoints(self.lan.port());
+        if !endpoints.is_empty() {
+            let cert_fp = identity.cert_fp.as_deref();
+            if let Err(error) = self.api.put_endpoints(cert_fp, &endpoints).await {
+                tracing::warn!(%error, "公布局域网地址失败");
+            }
+        }
         self.emit(CoreEvent::WsStateChanged(WsState::Connected));
-
+        self.lan.trigger_discovery();
         // 上线后拉取待收队列（离线期间的文件提议）；限定 10s，避免阻塞读循环太久。
         match tokio::time::timeout(Duration::from_secs(10), self.transfers.sync_incoming()).await {
             Ok(Err(error)) => tracing::warn!(%error, "同步待收传输任务失败"),
@@ -741,6 +800,7 @@ impl Core {
                     .unwrap_or(0);
                 if !device_id.is_empty() {
                     let _ = self.storage().set_peer_status(&device_id, "revoked");
+                    self.lan.on_device_revoked(&device_id).await;
                 }
                 self.emit(CoreEvent::DeviceRevoked {
                     device_id,
@@ -761,8 +821,23 @@ impl Core {
             Some("file_cancel") => self.transfers.on_file_cancel(&value["payload"]),
             Some("file_completed") => self.transfers.on_file_completed(&value["payload"]),
             Some("lan_endpoints_update") => {
-                // Phase 3 才会使用候选地址；此处仅记录，不影响 Phase 1 名册。
-                tracing::debug!(device_id = %value["payload"]["device_id"], "收到内网候选地址更新");
+                let payload = &value["payload"];
+                let peer_id = payload["device_id"].as_str().unwrap_or_default();
+                // 注意：不要把 self.storage() 作为 match  scrutinee——guard 会活到整个
+                // match 结束，分支里再取一次会自锁。先取出 owned 值再处理。
+                let existing = self.storage().find_peer(peer_id).ok().flatten();
+                if let Some(mut peer) = existing {
+                    if let Some(fp) = payload["cert_fp"].as_str() {
+                        peer.cert_fp = Some(fp.to_string());
+                    }
+                    peer.lan_endpoints = serde_json::from_value(payload["lan_endpoints"].clone())
+                        .unwrap_or_default();
+                    peer.updated_at = crate::crypto::now_ms();
+                    if let Err(error) = self.storage().upsert_peers(&[peer]) {
+                        tracing::warn!(%error, "更新对端局域网地址失败");
+                    }
+                    self.lan.trigger_discovery();
+                }
             }
             Some("error") => {
                 tracing::warn!(code = %value["code"], message = %value["message"], "WSS 服务端错误帧");

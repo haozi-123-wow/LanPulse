@@ -9,7 +9,12 @@ import {
   timingSafeEqualString,
   verifyEd25519,
 } from '../auth/canonical.js';
-import { registerDevice, revokeDevice, updateEndpoints } from '../db/devices.js';
+import {
+  bumpRosterVersion,
+  registerDevice,
+  revokeDevice,
+  updateEndpoints,
+} from '../db/devices.js';
 import type { LanEndpoint } from '../db/types.js';
 
 const PLATFORMS = new Set(['android', 'linux', 'windows']);
@@ -257,6 +262,9 @@ export const deviceRoutes: FastifyPluginAsync = async (app) => {
     const now = Date.now();
 
     await updateEndpoints(app.db, caller.device_id, certFp, endpoints, now);
+    // 端点变更后递增名册版本并推送快照，确保后连接/离线的设备也能拿到最新端点。
+    await bumpRosterVersion(app.db, caller.group_id, now);
+    await app.hub.broadcastRosterSync(caller.group_id);
 
     app.hub.broadcastToGroup(caller.group_id, caller.device_id, {
       id: randomMessageId(),

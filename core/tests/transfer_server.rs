@@ -129,6 +129,8 @@ fn find_downloaded(dir: &Path, name: &str) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "需要先启动真实服务端（Mock COS）：cargo test --test transfer_server -- --ignored"]
 async fn transfer_small_large_and_cancel() {
+    // 该用例验证 COS 传输链路；本机同时具备 LAN 条件时强制关闭直连。
+    std::env::set_var("LANPULSE_DISABLE_LAN", "1");
     let suffix = unique("e2e");
     let a_id = format!("{suffix}-a");
     let b_id = format!("{suffix}-b");

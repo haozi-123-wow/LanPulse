@@ -199,7 +199,10 @@ impl Storage {
                     pubkey = excluded.pubkey,
                     cert_fp = excluded.cert_fp,
                     capabilities = excluded.capabilities,
-                    lan_endpoints = excluded.lan_endpoints,
+                    lan_endpoints = CASE
+                        WHEN excluded.lan_endpoints = '[]' THEN peer_devices.lan_endpoints
+                        ELSE excluded.lan_endpoints
+                    END,
                     status = excluded.status,
                     updated_at = excluded.updated_at",
                 params![
@@ -251,6 +254,13 @@ impl Storage {
             peers.push(row?);
         }
         Ok(peers)
+    }
+
+    pub fn find_peer(&self, device_id: &str) -> Result<Option<PeerDevice>, CoreError> {
+        Ok(self
+            .list_peers()?
+            .into_iter()
+            .find(|peer| peer.device_id == device_id))
     }
 
     // ===== Phase 2：本地传输任务与分块进度 =====

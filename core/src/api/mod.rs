@@ -15,7 +15,8 @@ use crate::core::Core;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
 use crate::models::{
-    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, RegisterRequest, TransferTaskInfo,
+    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, PeerRouteInfo, RegisterRequest,
+    TransferTaskInfo,
 };
 
 static INSTANCE: OnceLock<Mutex<Option<Arc<Core>>>> = OnceLock::new();
@@ -148,6 +149,17 @@ fn event_runtime() -> &'static tokio::runtime::Runtime {
 /// 事件以 **JSON 字符串** 发送（`kind` 字段区分类型），Dart 侧拿到
 /// `Stream<String>` 后用 `jsonDecode` 解析；语义与 `CoreEvent` 一一对应。
 /// 返回后订阅在后台运行，随事件通道关闭或 Dart 侧取消订阅而结束。
+pub fn trigger_lan_discovery() -> Result<(), CoreError> {
+    let core = instance()?;
+    core.trigger_lan_discovery();
+    Ok(())
+}
+
+pub async fn get_peer_routes() -> Result<Vec<PeerRouteInfo>, CoreError> {
+    let core = instance()?;
+    Ok(core.peer_routes().await)
+}
+
 pub fn subscribe_events(sink: crate::frb_generated::StreamSink<String>) -> Result<(), CoreError> {
     let core = instance()?;
     let mut receiver = core.subscribe();
@@ -216,6 +228,16 @@ fn event_json(event: &CoreEvent) -> String {
             "kind": "device_revoked",
             "device_id": device_id,
             "roster_version": roster_version,
+        }),
+        CoreEvent::RouteChanged {
+            device_id,
+            mode,
+            rtt_ms,
+        } => serde_json::json!({
+            "kind": "route_changed",
+            "device_id": device_id,
+            "mode": mode,
+            "rtt_ms": rtt_ms,
         }),
         CoreEvent::DeliveryFailed { ref_id, reason } => serde_json::json!({
             "kind": "delivery_failed",

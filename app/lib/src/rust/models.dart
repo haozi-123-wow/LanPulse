@@ -189,6 +189,48 @@ class PeerDevice {
           updatedAt == other.updatedAt;
 }
 
+/// Phase 3：对端当前选路结果。
+class PeerRouteInfo {
+  final String deviceId;
+
+  /// lan / wan / offline
+  final String mode;
+  final int? rttMs;
+  final String? ip;
+  final int? port;
+  final PlatformInt64? lastOkAt;
+
+  const PeerRouteInfo({
+    required this.deviceId,
+    required this.mode,
+    this.rttMs,
+    this.ip,
+    this.port,
+    this.lastOkAt,
+  });
+
+  @override
+  int get hashCode =>
+      deviceId.hashCode ^
+      mode.hashCode ^
+      rttMs.hashCode ^
+      ip.hashCode ^
+      port.hashCode ^
+      lastOkAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PeerRouteInfo &&
+          runtimeType == other.runtimeType &&
+          deviceId == other.deviceId &&
+          mode == other.mode &&
+          rttMs == other.rttMs &&
+          ip == other.ip &&
+          port == other.port &&
+          lastOkAt == other.lastOkAt;
+}
+
 /// `register_device` 入参：消费一次 `DEPLOY_SECRET`，不落盘。
 class RegisterRequest {
   final String deploySecret;

@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../app_state.dart';
 import '../file_picker_service.dart';
@@ -29,6 +32,12 @@ class TransfersPage extends StatelessWidget {
             onPressed: () => _showSendDialog(context, activePeers),
             icon: const Icon(Icons.add),
           ),
+          if (Platform.isLinux || Platform.isWindows)
+            IconButton(
+              tooltip: '最小化',
+              onPressed: () => windowManager.minimize(),
+              icon: const Icon(Icons.minimize),
+            ),
         ],
       ),
       body: RefreshIndicator(

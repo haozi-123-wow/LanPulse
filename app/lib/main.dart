@@ -9,6 +9,7 @@ import 'notification_service.dart';
 import 'screens/home_page.dart';
 import 'screens/register_page.dart';
 import 'single_instance.dart';
+import 'window_lifecycle.dart';
 import 'widgets/quick_send.dart';
 
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
@@ -28,6 +29,14 @@ Future<void> main(List<String> args) async {
           .where((path) => File(path).existsSync())
           .toList()
       : <String>[];
+
+  // 无文件启动时只唤醒已有实例（Windows/Linux 后台常驻）。
+  if (sendFiles.isEmpty) {
+    final forwarded = await SingleInstance.tryForward(const [], show: true);
+    if (forwarded) {
+      exit(0);
+    }
+  }
 
   // 已有主进程：把文件交给它，当前进程立即退出（避免多开抢 SQLite/顶号）。
   if (sendFiles.isNotEmpty && await SingleInstance.tryForward(sendFiles)) {
@@ -52,6 +61,9 @@ Future<void> main(List<String> args) async {
     messenger.showSnackBar(SnackBar(content: Text('$title：$body')));
   };
   await state.bootstrap();
+  if (!Platform.isAndroid && !compact) {
+    await _setupMainWindow(state);
+  }
   await SingleInstance.listen((batch) async {
     final paths = batch.where((path) => File(path).existsSync()).toList();
     _logQuickSend('ipc received=${batch.length} existing=${paths.length}');
@@ -67,8 +79,41 @@ Future<void> main(List<String> args) async {
       NotificationService.show('LanPulse', '收到 ${paths.length} 个文件，请在传输页选择设备发送');
       _logQuickSend('queued pending share (overlay=$overlay bootstrapped=${state.bootstrapped})');
     }
+  }, onShow: () async {
+    _logQuickSend('show requested by second launch');
+    if (compact) return;
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (error) {
+      _logQuickSend('show failed: $error');
+    }
   });
   runApp(LanPulseApp(state: state, quickSendFiles: sendFiles));
+}
+
+/// 主窗口：关闭时按设置隐藏到后台；再次启动由 IPC 唤醒。
+Future<void> _setupMainWindow(AppState state) async {
+  await windowManager.ensureInitialized();
+  await windowManager.setPreventClose(true);
+  windowManager.addListener(_MainWindowListener(state));
+}
+
+class _MainWindowListener extends WindowListener {
+  _MainWindowListener(this.state);
+
+  final AppState state;
+
+  @override
+  void onWindowClose() async {
+    if (quittingApplication) return;
+    if (state.settings.closeToBackground) {
+      _logQuickSend('window close -> hide to background');
+      await windowManager.hide();
+    } else {
+      await quitApplication();
+    }
+  }
 }
 
 /// 把主窗口带到前台；窗口管理器卡住时最多等 1 秒，不影响浮层。

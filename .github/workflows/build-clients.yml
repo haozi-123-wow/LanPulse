@@ -24,7 +24,7 @@ jobs:
   build-linux:
     name: Build Linux (x64)
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,6 +70,13 @@ jobs:
       - name: Bundle Rust library and package tarball
         run: |
           cp core/target/release/liblanpulse_core.so app/build/linux/x64/release/bundle/lib/
+          echo "=== Verify x86-64 ISA level ==="
+          ISA_INFO=$(LC_ALL=C readelf -n app/build/linux/x64/release/bundle/lanpulse_app app/build/linux/x64/release/bundle/lib/*.so | grep -E "File:|x86 ISA needed" || true)
+          echo "$ISA_INFO"
+          if echo "$ISA_INFO" | grep -q "x86-64-v3"; then
+            echo "ERROR: binary still requires x86-64-v3!"
+            exit 1
+          fi
           tar -czf lanpulse-linux-x64.tar.gz -C app/build/linux/x64/release/bundle .
 
       - name: Upload Linux artifact

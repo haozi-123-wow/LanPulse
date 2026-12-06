@@ -11,6 +11,9 @@ app/.flutter-plugins*
 .env.*
 !.env.example
 *.local
+*.jks
+*.keystore
+app/android/key.properties
 
 # 本地开发工具与数据（不属于交付物）
 .devtools/

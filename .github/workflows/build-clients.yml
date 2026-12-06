@@ -182,11 +182,32 @@ jobs:
         run: |
           cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release
 
+      - name: Configure Android release keystore (if secrets provided)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > app/android/app/upload-keystore.jks
+          cat <<EOF > app/android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
       - name: Build Flutter Android APK
         working-directory: app
         run: |
           flutter pub get
-          flutter build apk --release --target-platform android-arm64
+          BUILD_ARGS="--release --target-platform android-arm64 --build-number=${{ github.run_number }}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            BUILD_ARGS="$BUILD_ARGS --build-name=${GITHUB_REF_NAME#v}"
+          fi
+          echo "Running: flutter build apk $BUILD_ARGS"
+          flutter build apk $BUILD_ARGS
           cp build/app/outputs/flutter-apk/app-release.apk ../lanpulse-android-arm64.apk
 
       - name: Upload Android artifact

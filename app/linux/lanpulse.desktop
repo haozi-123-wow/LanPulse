@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LanPulse
+GenericName=LAN file transfer
+Comment=Send files between your own devices
+Exec=/opt/lanpulse/lanpulse_app
+Icon=lanpulse
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
+StartupWMClass=com.lanpulse.lanpulse_app

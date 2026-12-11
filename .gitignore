@@ -24,3 +24,8 @@ app/android/key.properties
 .idea/
 .vscode/
 .DS_Store
+
+# 打包产物
+dist/
+app/*.deb
+app/lanpulse-*.tar.gz

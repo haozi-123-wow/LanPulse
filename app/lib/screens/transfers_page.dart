@@ -362,7 +362,7 @@ class _PendingShareCardState extends State<_PendingShareCard> {
                   onPressed: selected == null
                       ? null
                       : () async {
-                          await state.sendPendingShareFiles(selected!);
+                          await state.sendPendingShareFiles(selected);
                         },
                   child: const Text('发送'),
                 ),

@@ -1,148 +1,223 @@
 # LanPulse
 
-Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权**、**Phase 2：COS 中转文件传输 + 三端快捷发送**、**Phase 3：局域网直连 + 桌面后台驻留**，以及**消息/链接/群发扩展（P1–P6）**。
+跨平台自托管设备协同工具（Linux · Windows · Android），支持局域网 TLS 直连优先、云端 COS 离线中转、全设备消息同步与跨端链接直达浏览器。
 
-## 目录
+![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20Android-2F6FED)
+![Rust Core](https://img.shields.io/badge/Core-Rust-orange)
+![Flutter](https://img.shields.io/badge/Client-Flutter%203.24%2B-02569B)
+![Node.js Server](https://img.shields.io/badge/Server-Node.js%2020%20%7C%20Fastify%20%7C%20MySQL-339933)
 
-| 目录 | 内容 |
+---
+
+## 简介
+
+**LanPulse** 是一个面向个人多设备场景的自托管跨端协同工具，采用 **Flutter + Rust 核心库 + Node.js 信令与中转服务** 架构，解决手机与多台电脑之间高效传文件、发消息、同步链接的痛点。
+
+无需账号密码体系，每台设备在本地生成独立的 `Ed25519` 密钥对作为身份凭据；同局域网自动协商直连，跨网络或目标设备离线时自动回退云端对象存储中转，兼顾速度、可靠性与隐私可控。
+
+---
+
+## 核心特性
+
+- **局域网直连优先，云端 COS 自动兜底**
+  - 同局域网通过 UDP 广播与服务端地址交换自动发现设备，基于自签名 TLS 证书指纹固定（Certificate Pinning）建立加密直连，支持分片并发、Range 断点续传与 SHA-256 完整性校验。
+  - 跨外网或目标设备离线时，无缝回退至腾讯云 COS 预签名中转（客户端无需集成云厂商 SDK）；对端上线后自动拉取或手动刷新追平。
+- **全设备消息同步与群发**
+  - 内置置顶的「全设备群（传输助手）」与 1v1 单设备私聊，服务端统一分配全局递增序号 `seq`，支持多设备实时推送与离线增量追平。
+  - 支持发送文字、链接、图片与文件；群发附件仅上传 1 份至 COS（上传时可选 24h / 7d / 30d 保留时长），组内多台设备可同时并发下载或按规则自动保存。
+- **跨设备链接直达浏览器**
+  - 仅允许安全的 `http://` / `https://` 协议，前后端双重校验。
+  - 开启「默认接受」后，电脑端收到实时链接（60 秒时效门控）自动调用默认浏览器打开；Android 端弹出高优先级通知，点击一步直达手机默认浏览器。
+- **三端系统级快捷集成**
+  - 支持 Linux（Nautilus / Dolphin / Thunar / Nemo）与 Windows 右键发送，以及 Android 系统分享（文件、链接、文本）。
+  - 支持配置默认发送目标（全设备群或指定设备）实现一键直发，支持桌面后台驻留、开机自启与自定义接收目录。
+- **零密码设备鉴权与即时吊销**
+  - 所有 HTTP、WSS 与局域网请求统一使用 `Ed25519` 签名 + 时间窗 + `nonce` 防重放校验。
+  - 私钥仅存放于系统安全存储（Android Keystore / Windows DPAPI / Linux Secret Service），不落库；支持随时吊销任意设备并实时踢下线。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    subgraph Clients["三端客户端 (Flutter UI + Rust Core)"]
+        A["Android"]
+        L["Linux"]
+        W["Windows"]
+    end
+
+    A <-->|"LAN: TLS + 证书指纹固定 + Ed25519"| L
+    L <-->|"LAN: Range 分片直传"| W
+
+    Clients <-->|"HTTPS / WSS (Ed25519 签名)"| S["Node.js 控制端 (Fastify + ws)"]
+    S <--> DB[("MySQL 5.7+ / MariaDB")]
+    Clients <-->|"预签名直传 / 分片 / 并发下载"| COS[("腾讯云 COS 私有桶")]
+    S -. "签发短效预签名 URL & 过期清理" .-> COS
+```
+
+### 仓库目录
+
+| 目录 | 说明 |
 | --- | --- |
-| `docs/` | 架构、Phase 1/2/3 详细设计与实现报告 |
-| `server/` | Node.js 20 + Fastify + `ws` + MySQL 服务端 |
-| `core/` | Rust 共享核心库（Ed25519、本地 SQLite、HTTP/WSS、COS 断点传输、LAN TLS 直连） |
-| `app/` | Flutter 客户端（注册/设备/传输、系统文件选择器、通知、三端分享） |
+| [`app/`](app/) | Flutter 跨平台客户端（Linux / Windows / Android）、系统分享与右键菜单集成、打包脚本 |
+| [`core/`](core/) | Rust 共享核心库（Ed25519 鉴权、SQLite 持久化、WSS 客户端、COS 传输引擎、LAN TLS 直连），通过 `flutter_rust_bridge` 暴露给 Flutter |
+| [`server/`](server/) | Node.js 20 + TypeScript + Fastify + `ws` 服务端（设备名册、消息同步、WSS 广播、COS 预签名与定时清理） |
+| [`docs/`](docs/) | 系统架构、通信协议与各阶段详细设计文档 |
+| [`.github/workflows/`](.github/workflows/) | Linux / Windows / Android 多端自动构建与打包流水线 |
 
-## 快速开始（服务端）
+---
+
+## 快速开始
+
+### 1. 部署服务端
+
+#### 环境要求
+- **Node.js** >= 20
+- **MySQL** 5.7+ 或 **MariaDB** 10.3+
+- （可选）**腾讯云 COS** 私有存储桶（未配置凭证时默认启用本地内存 Mock COS，仅用于开发测试）
+
+#### 安装与启动
 
 ```bash
+# 1. 安装依赖
 npm install
-cp server/.env.example server/.env        # 至少修改 DEPLOY_SECRET 与 MYSQL_*
-npm run migrate                           # 建表（连接 MYSQL_DATABASE）
-npm run dev                               # http://0.0.0.0:8787
+
+# 2. 准备环境变量配置
+cp server/.env.example server/.env
+# 请编辑 server/.env，至少修改 DEPLOY_SECRET、MYSQL_* 与 COS_*（生产环境）
+
+# 3. 执行数据库建表迁移
+npm run migrate
+
+# 4. 构建并启动服务（开发调试可使用 npm run dev）
+npm run build
+npm start
+
+# 5. 健康检查
 curl http://127.0.0.1:8787/healthz
 ```
 
-测试库与测试：
+> **生产部署建议**：服务端默认监听 `0.0.0.0:8787`（明文 HTTP/WS）。生产环境请通过 Nginx / Caddy 等反向代理配置有效 TLS 证书，对外暴露 `https://` 与 `wss://`（客户端 Rust TLS 引擎会校验系统受信任 CA 证书）。
+
+#### 核心环境变量
+
+完整配置项见 [`server/.env.example`](server/.env.example)：
+
+| 变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `HOST` / `PORT` | 服务监听地址与端口 | `0.0.0.0` / `8787` |
+| `DEPLOY_SECRET` | 新设备首次注册校验密钥（**部署时务必替换为高强度随机串**） | — |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接配置 | `127.0.0.1` / `3306` / `lanpulse` |
+| `COS_PROVIDER` | 对象存储提供方：`cos`（生产）或留空凭证自动回退 `mock`（开发） | `cos` |
+| `COS_SECRET_ID` / `COS_SECRET_KEY` / `COS_BUCKET` / `COS_REGION` | 腾讯云 COS 私有桶凭证与区域 | — |
+| `COS_DOWNLOAD_DOMAIN` | 可选自定义 CDN 下载域名（需开启全部参数回源与 Range 回源） | 未启用 |
+| `TRANSFER_MAX_FILE_SIZE` | 单文件上传上限（字节） | `2147483648`（2 GB） |
+| `TRANSFER_MAX_BROADCAST_TTL_HOURS` | 群发附件 COS 保留时长上限（小时） | `720`（30 天） |
+
+---
+
+### 2. 获取与安装客户端
+
+#### 方式一：使用 CI 预构建产物
+
+仓库的 GitHub Actions 工作流（[`.github/workflows/build-clients.yml`](.github/workflows/build-clients.yml)）支持构建以下平台产物：
+
+- **Linux (x64)**：`lanpulse-linux-amd64.deb`（Debian/Ubuntu 安装包）与 `lanpulse-linux-x64.tar.gz`（便携版）
+- **Windows (x64)**：`LanPulse-Setup-x64.exe`（安装版）与 `lanpulse-windows-x64.zip`（便携版）
+- **Android**：APK 安装包
+
+#### 方式二：从源码构建客户端
+
+客户端构建环境要求与详细命令（含 Rust 核心库编译、`flutter_rust_bridge` 代码生成、Linux/Windows/Android 打包步骤）请参阅 [`app/README.md`](app/README.md)。
 
 ```bash
+# 示例：构建并打包 Linux 客户端（自动编译 Rust 核心库）
+cd app
+./tool/build_linux.sh --package
+```
+
+---
+
+### 3. 首次连接与使用
+
+1. 在任意设备上打开 LanPulse，填写**服务端地址**（如 `https://lanpulse.example.com`）、服务端配置的 **`DEPLOY_SECRET`** 与**设备名称**完成注册。
+   - `DEPLOY_SECRET` 仅用于首次注册校验，客户端绝不落盘持久化。
+   - 已有设备换机或重装时，可在「传输设置 → 导出身份」备份凭据，在登录页直接导入。
+2. 注册第二台设备后，设备列表自动同步并展示各设备的连接状态（`局域网 RTT` 或 `WAN`）。
+3. 在「传输设置」中按需开启：
+   - **默认发送目标**：设为「全设备群」或某台常用设备，实现右键/系统分享一键直发；
+   - **自动接收**：全局或针对单台可信设备开启，自动下载文件并启用实时链接自动打开；
+   - **右键菜单 / 开机自启 / 关闭窗口驻留后台**。
+
+---
+
+## 开发与测试
+
+### 服务端测试
+
+```bash
+# 初始化测试数据库并运行全部单元与端到端测试
 MYSQL_DATABASE=lanpulse_test npm run migrate
 TEST_MYSQL_DATABASE=lanpulse_test npm test
+
+# 类型检查
+npm run typecheck
 ```
 
-`npm test` 覆盖设计文档验收 T1–T8、心跳超时广播回归 T9，Phase 2 的 8 个 COS 用例，以及 3 个 CDN 域名单元测试（共 31 个）：
-
-| 用例 | 断言 |
-| --- | --- |
-| T1 | 错误 `DEPLOY_SECRET` → 401，且不写库 |
-| T2 | A、B 注册后名册版本递增、互相可见，`since_version` 相等时 `changed:false` |
-| T3 | `nonce` 重放 → 401 `NONCE_REPLAYED` |
-| T4 | 时间戳超出窗口 → 401 `TIMESTAMP_EXPIRED` |
-| T5 | 请求体被篡改 → 401 `INVALID_SIGNATURE` |
-| T6 | WSS 双向投递；过期 TTL 静默丢弃；离线返回 `PEER_OFFLINE` |
-| T7 | 吊销在线设备 → `device_revoked` + 4003，后续请求 403，重连仍 4003 |
-| T8 | 离线设备带旧名册上线 → `auth_ok` 后收到 `roster_sync` |
-| T9 | 静默设备心跳超时被踢 → 同组在线设备收到 `presence_update{online:false}` |
-
-## Phase 2：文件传输
-
-设计与实现报告：[PHASE2_DESIGN.md](docs/PHASE2_DESIGN.md)、
-[PHASE2_IMPLEMENTATION.md](docs/PHASE2_IMPLEMENTATION.md)。
+### Rust 核心库测试
 
 ```bash
-# 未配置 COS 凭证时服务端自动使用 Mock COS；配置后走真实私有桶
-COS_SECRET_ID=... COS_SECRET_KEY=... COS_BUCKET=... COS_REGION=... npm run dev
-# 可选：下载走自定义 CDN 域名，签名参数原样保留，详见实现报告
-# COS_DOWNLOAD_DOMAIN=https://cdn.example.com
-
 cd core
-# 先启动服务端（Mock COS，127.0.0.1:8787）
+
+# 单元测试（签名、证书指纹、加解密等）
+cargo test --lib
+
+# 集成测试（需先在 127.0.0.1:8787 启动 Mock COS 模式的服务端）
+cargo test --test integration_server -- --ignored --test-threads=1
 cargo test --test transfer_server -- --ignored
+cargo test --test lan_server -- --ignored
 ```
 
-- 服务端 7 个预签名接口，客户端不接触腾讯云 SDK。
-- Rust 引擎：分片/单传、ETag 断点、Range 下载、403 续签、SHA-256 校验、
-  `.part` 原子落盘、重名编号、暂停/继续/取消、分享缓存清理。
-- Flutter 传输 Tab、系统文件选择器、自动接收/默认发送设备设置、系统通知；
-  设备页可随时更换服务器地址（保留本机身份）。
-- 桌面右键 `lanpulse --send`：未运行时在右下角弹出独立小窗，已运行时在主窗口
-  右下角显示非模态浮层，可选择目标设备并设为默认；Linux/Windows/Android
-  系统右键与分享入口源码详见 `app/` 与实现报告。
+> 调试提示：客户端支持通过环境变量 `LANPULSE_DISABLE_LAN=1` 临时禁用局域网直连，强制全部传输走 COS，便于排查跨网路由问题。
 
-## Phase 3：局域网直连
-
-设计与实现报告：[PHASE3_DESIGN.md](docs/PHASE3_DESIGN.md)、
-[PHASE3_IMPLEMENTATION.md](docs/PHASE3_IMPLEMENTATION.md)。
-
-- 本地 HTTPS（47821）+ 自签证书指纹固定；请求复用 Phase 1 Ed25519 签名。
-- UDP 47820 广播发现 + TCP/TLS 探测 RTT；失败退避 2.5s×2 → 10/30/60/120s。
-- 有 LAN 路由时文件走本地 Range 分片直传（8MB × 2 并发、断点续传、SHA-256），
-  失败或断网自动回退 COS。
-- 设备页显示「局域网 RTT」；桌面端关闭窗口可选驻留后台，设置内退出，
-  二次启动会唤起已有实例；Linux/Windows 提供最小化按钮。
+### Flutter 客户端检查
 
 ```bash
-cd core
-# 先启动服务端（Mock COS，127.0.0.1:8787）
-cargo test --test lan_server -- --ignored          # LAN 12MB 直传
-cargo test --test integration_server -- --ignored --test-threads=1
+cd app
+flutter pub get
+flutter analyze
+flutter test
 ```
 
-排障变量：`LANPULSE_DISABLE_LAN=1` 可临时关闭 LAN 直连，强制全部走 COS。
+---
 
-## 消息、链接与群发
+## 安全说明
 
-设计与实施计划：[MESSAGING_LINK_QUICKSEND_DESIGN.md](docs/MESSAGING_LINK_QUICKSEND_DESIGN.md)、
-[MESSAGING_LINK_QUICKSEND_PLAN.md](docs/MESSAGING_LINK_QUICKSEND_PLAN.md)。
+- **身份与防重放**：所有认证接口与局域网请求均校验 `X-Device-Id`、`X-Timestamp`（默认 ±120 秒窗口）、`X-Nonce`（5 分钟防重放缓存）与 `Ed25519` 签名。
+- **私钥隔离**：设备 Ed25519 私钥仅存系统安全存储，不写入本地 SQLite；局域网自签证书私钥权限限定为 `0600`。
+- **传输加密**：公网端到服务端强制走 HTTPS / WSS（生产环境），局域网直连使用 TLS + 证书 SHA-256 指纹固定，COS 私有桶支持开启 `COS_SSE_AES256` 服务端加密。
+- **链接安全**：跨设备自动打开链接严格限制仅允许 `http://` 与 `https://` 协议，拒绝危险 URI Scheme，且仅对 60 秒内的实时消息生效，防止离线历史消息轰炸。
 
-- 服务端 `messages` 表 + 签名 API + WSS `chat_message`：群聊、私聊、离线补拉、幂等 `msg_id`。
-- Core 本地 `chat_messages` 缓存、未读、附件按需下载；消息事件经 FRB StreamSink 推给 Flutter。
-- Flutter 新增「消息」Tab、会话列表与聊天气泡，支持文本、链接、图片/文件、下载/打开/所在文件夹、
-  群文件保留时长与剪贴板发送；设备页点击设备进入私聊。
-- 链接仅允许 http/https，前后端双重校验；自动接收设备的实时链接可在 60 秒内自动打开，
-  历史补拉不打开；Android 通知点击直达浏览器。
-- 群发文件：`to_device_id="*"` + `ttl_hours`，上传完成后写入群消息，接收端按需从 COS 下载。
+---
 
-本批 P4–P6 只做代码与静态检查（`server tsc`、`cargo check --all-targets`、`flutter analyze`
-均通过），集成测试、打包与三端实机矩阵由用户执行。
+## 设计文档索引
 
-## Rust 核心库
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 总体架构、鉴权规范、数据库 Schema 与统一消息协议 |
+| [`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md) | Phase 1：统一身份鉴权、设备名册、WSS 会话与吊销机制 |
+| [`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md) | Phase 2：COS 预签名分片传输、断点续传与三端快捷发送 |
+| [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md) | Phase 3：局域网 UDP 发现、TLS 指纹直连与自动回退 |
+| [`docs/MESSAGING_LINK_QUICKSEND_DESIGN.md`](docs/MESSAGING_LINK_QUICKSEND_DESIGN.md) | 跨设备消息同步、全设备群发、链接直达与默认目标直发设计 |
+| [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md) | Phase 4（规划中）：手机相册浏览、通知同步与远程锁屏 |
 
-```bash
-cd core
-cargo test --lib                          # 签名串/证书/加解密单元测试
-# 端到端（需先启动服务端；默认使用 .env 里的开发密钥与 127.0.0.1:8787）
-# 集成测试共享测试库，必须串行执行
-cargo test --test integration_server -- --ignored --test-threads=1
-```
+---
 
-集成测试会创建真实 `Core` 实例（临时目录 + SQLite），覆盖注册、增量名册、
-WSS 鉴权、Envelope 投递、吊销踢下线、吊销后拒绝同步、旧名册设备上线追平；
-另外覆盖 30s 心跳跨过服务端 90s 空闲超时（约 95s）、后上线设备从 `auth_ok`
-补齐初始在线集合、本地状态丢失后用同一私钥重连被吊销设备仍能识别 `DEVICE_REVOKED`。
+## 路线图
 
-可选环境变量：`LANPULSE_SERVER_URL`、`LANPULSE_DEPLOY_SECRET`；
-`LANPULSE_WS_HEARTBEAT_MS` 可缩短心跳周期（默认 30000ms，测试用）。
-
-## Flutter 客户端
-
-需要 Flutter 3.24+ 与 `flutter_rust_bridge_codegen`，详见 [`app/README.md`](app/README.md)。
-当前仓库已提交完整界面与桥接层代码，但**未在本环境编译运行**（本机无 Flutter SDK/GTK 工具链）。
-
-## Phase 2 已知限制
-
-- 本机没有真实腾讯云 COS 凭证，真实桶的预签名/分片/下载未实测；自动化测试全部使用
-  Mock COS（与真实 COS 相同的 HTTP/Range/ETag 语义）。
-- Flutter UI 已在本机通过 `flutter analyze` 与 `flutter build linux --release`；Android/Windows 原生集成、COM DLL/MSIX 仍需目标系统构建验证。
-- Windows 单实例使用回环端口而非设计中的 Named Pipe；Linux 使用 Unix Socket。
-- Linux 右键菜单安装 Thunar 动作时只合并/删除 LanPulse 自己的 `<action>`，不会覆盖用户已有配置。
-- 断点续传与磁盘不足等 T19–T22 场景有实现但未全部自动化。
-
-## Phase 1 已知限制与偏差
-
-- 本地验证数据库为 **MariaDB 11.8**（SQL 与 `server/sql/001_init.sql` 按 MySQL 5.7 兼容写法编写），
-  未在真实 MySQL 5.7 上复测。
-- Phase 2 已为核心库启用 `rustls`（ring provider，无需 cmake/OpenSSL），
-  `https://` / `wss://` 可用；服务端本身仍未内置 TLS 证书。局域网直连已在 Phase 3 实现（本地自签 TLS + 指纹固定）。
-- 本环境无 Flutter/FRB codegen，`app/lib/src/rust/*` 需在有 Flutter 的机器上生成；
-  `subscribe_events` 以 JSON 字符串回调代替 `StreamSink<CoreEvent>`（语义一致，见 `core/src/api/mod.rs`）。
-- 安全上比文档更严格：注册请求同样校验时间窗与 `nonce`；禁止吊销本机自身（返回 `FORBIDDEN`）。
-- Ed25519 私钥与 TLS 证书私钥不写入 SQLite；证书文件位于应用数据目录 `certs/`（私钥 0600）。
+- [x] **Phase 1**：Ed25519 统一身份鉴权、设备名册同步与实时吊销
+- [x] **Phase 2**：腾讯云 COS 预签名分片中转、断点续传与三端系统级分享/右键发送
+- [x] **Phase 3**：局域网自动发现、TLS 证书指纹直连与桌面后台驻留
+- [x] **消息与协同增强**：全设备群与 1v1 私聊同步、群发 COS 附件（可选保留时长）、链接安全直达浏览器、默认目标一键直发
+- [ ] **Phase 4**：手机相册增量浏览与原图拉取、通知同步、设备状态上报与远程锁屏

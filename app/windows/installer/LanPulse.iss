@@ -31,8 +31,9 @@ UsePreviousAppDir=yes
 UsePreviousGroup=yes
 
 [Languages]
-Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
-Name: "english"; MessagesFile: "compiler:Languages\English.isl"
+; Inno Setup 的英文就是 Default.isl；Languages 目录里没有 English.isl（只有其他语言翻译）。
+; 不声明其他语言时，安装向导使用 Default.isl 的英文界面。
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked

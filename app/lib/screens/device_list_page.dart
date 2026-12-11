@@ -296,7 +296,8 @@ class DeviceListPage extends StatelessWidget {
                 DropdownButtonFormField<int>(
                   value: state.settings.defaultBroadcastTtlHours,
                   decoration: const InputDecoration(
-                    labelText: '群发文件保留时长',
+                    labelText: '文件保留时长默认值',
+                    helperText: '群聊发送时会逐个文件选择，可在此设置默认值',
                     isDense: true,
                   ),
                   items: const <DropdownMenuItem<int>>[

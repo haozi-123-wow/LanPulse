@@ -591,7 +591,6 @@ impl Storage {
                 message.status,
                 i32::from(message.auto_opened),
                 message.created_at,
-                message.seq,
                 i32::from(message.read),
                 message.error_message,
             ],
@@ -730,4 +729,60 @@ fn chat_row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageI
         read: read_at.is_some(),
         error_message: row.get(18)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_chat_message() -> ChatMessageInfo {
+        ChatMessageInfo {
+            msg_id: "msg-1".to_string(),
+            seq: 1,
+            conversation_id: "group:default".to_string(),
+            from_device_id: "device-a".to_string(),
+            to_device_id: "*".to_string(),
+            kind: "text".to_string(),
+            content: "hello".to_string(),
+            url: None,
+            title: None,
+            open_action: false,
+            task_id: None,
+            meta_json: "{}".to_string(),
+            local_path: None,
+            download_status: "none".to_string(),
+            status: "sent".to_string(),
+            auto_opened: false,
+            created_at: 1_700_000_000_000,
+            read: true,
+            error_message: None,
+        }
+    }
+
+    #[test]
+    fn chat_message_upsert_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = Storage::open(dir.path().to_str().expect("path")).expect("open storage");
+        let message = sample_chat_message();
+        storage.upsert_chat_message(&message).expect("insert");
+
+        let loaded = storage
+            .get_chat_message(&message.msg_id)
+            .expect("query")
+            .expect("message");
+        assert_eq!(loaded.content, "hello");
+        assert_eq!(loaded.read, message.read);
+        assert_eq!(loaded.created_at, message.created_at);
+
+        // 同一 msg_id 再写一次应更新内容而不是报错。
+        let mut updated = message.clone();
+        updated.content = "updated".to_string();
+        updated.status = "sent".to_string();
+        storage.upsert_chat_message(&updated).expect("upsert");
+        let loaded = storage
+            .get_chat_message(&message.msg_id)
+            .expect("query")
+            .expect("message");
+        assert_eq!(loaded.content, "updated");
+    }
 }

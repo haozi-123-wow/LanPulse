@@ -75,11 +75,13 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final paths = await FilePickerService.pickFiles(allowMultiple: true);
       for (final path in paths) {
+        // 群聊文件的保留时长按“这一次发送的这一个文件”选择，而不是整群统一设置。
+        final ttlHours = _isGroup ? await _chooseFileTtl(path) : null;
+        if (_isGroup && ttlHours == null) break; // 用户取消，剩余文件也不再发送
         await widget.state.sendChatAttachmentMessage(
           widget.conversationId,
           path,
-          ttlHours:
-              _isGroup ? widget.state.settings.defaultBroadcastTtlHours : null,
+          ttlHours: ttlHours,
         );
       }
     } on FilePickerUnavailable catch (error) {
@@ -91,6 +93,54 @@ class _ChatPageState extends State<ChatPage> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('选择文件失败：$error')));
     }
+  }
+
+  Future<int?> _chooseFileTtl(String path) async {
+    final name = path.split(Platform.pathSeparator).last;
+    final defaultHours = widget.state.settings.defaultBroadcastTtlHours;
+    return showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择文件保留时长'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+            child: Text(
+              '仅对本次发送的这个文件生效，到期后云端文件自动清理。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 24),
+            child: Text(defaultHours == 24 ? '保留 24 小时（默认）' : '保留 24 小时'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 168),
+            child: Text(defaultHours == 168 ? '保留 7 天（默认）' : '保留 7 天'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 720),
+            child: Text(defaultHours == 720 ? '保留 30 天（默认）' : '保留 30 天'),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _sendClipboard() async {
@@ -113,24 +163,11 @@ class _ChatPageState extends State<ChatPage> {
             Text(widget.title),
             if (_isGroup)
               Text(
-                '群发文件保留 ${state.settings.defaultBroadcastTtlHours} 小时',
+                '发送文件时可逐个选择保留时长',
                 style: Theme.of(context).textTheme.labelSmall,
               ),
           ],
         ),
-        actions: [
-          if (_isGroup)
-            PopupMenuButton<int>(
-              tooltip: '群发文件保留时长',
-              icon: const Icon(Icons.timer_outlined),
-              onSelected: (hours) => state.setBroadcastTtlHours(hours),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 24, child: Text('保留 24 小时')),
-                PopupMenuItem(value: 168, child: Text('保留 7 天')),
-                PopupMenuItem(value: 720, child: Text('保留 30 天')),
-              ],
-            ),
-        ],
       ),
       body: Column(
         children: [

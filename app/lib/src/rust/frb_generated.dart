@@ -70,7 +70,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -695953899;
+  int get rustContentHash => 985904172;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -91,17 +91,31 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateApiDisconnectWs();
 
+  Future<ChatMessageInfo> crateApiDownloadChatAttachment(
+      {required String msgId, required String saveDir});
+
   Future<List<PeerRouteInfo>> crateApiGetPeerRoutes();
 
   Future<IdentityInfo> crateApiIdentityInfo();
 
   Future<IdentityInfo> crateApiInitCore({required CoreInitConfig config});
 
+  Future<List<ChatConversationInfo>> crateApiListChatConversations();
+
+  Future<List<ChatMessageInfo>> crateApiListChatMessages(
+      {required String conversationId,
+      required int limit,
+      required BigInt beforeSeq});
+
   Future<List<PeerDevice>> crateApiListLocalPeers();
 
   Future<List<TransferTaskInfo>> crateApiListTransfers();
 
   Future<IdentityInfo> crateApiLogin();
+
+  Future<void> crateApiMarkConversationRead({required String conversationId});
+
+  Future<void> crateApiMarkMessageAutoOpened({required String msgId});
 
   Future<void> crateApiPauseTransfer({required String taskId});
 
@@ -112,12 +126,35 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateApiRevokeDevice({required String deviceId});
 
+  Future<TransferTaskInfo> crateApiSendBroadcastFile(
+      {required String localPath,
+      required int ttlHours,
+      required bool cleanupSource});
+
+  Future<TransferTaskInfo> crateApiSendChatAttachment(
+      {required String conversationId,
+      required String toDeviceId,
+      required String localPath,
+      int? ttlHours,
+      required bool cleanupSource});
+
+  Future<ChatMessageInfo> crateApiSendChatMessage(
+      {required String conversationId,
+      required String toDeviceId,
+      required String kind,
+      required String content,
+      String? url,
+      String? title,
+      required bool openAction});
+
   Future<TransferTaskInfo> crateApiSendFile(
       {required String toDeviceId,
       required String localPath,
       required bool cleanupSource});
 
   Stream<String> crateApiSubscribeEvents();
+
+  Future<int> crateApiSyncChatMessages();
 
   Future<List<TransferTaskInfo>> crateApiSyncIncomingTransfers();
 
@@ -234,12 +271,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ChatMessageInfo> crateApiDownloadChatAttachment(
+      {required String msgId, required String saveDir}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(msgId, serializer);
+        sse_encode_String(saveDir, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 5, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_chat_message_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiDownloadChatAttachmentConstMeta,
+      argValues: [msgId, saveDir],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiDownloadChatAttachmentConstMeta =>
+      const TaskConstMeta(
+        debugName: "download_chat_attachment",
+        argNames: ["msgId", "saveDir"],
+      );
+
+  @override
   Future<List<PeerRouteInfo>> crateApiGetPeerRoutes() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 5, port: port_);
+            funcId: 6, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_peer_route_info,
@@ -262,7 +326,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 6, port: port_);
+            funcId: 7, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_identity_info,
@@ -286,7 +350,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_box_autoadd_core_init_config(config, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 7, port: port_);
+            funcId: 8, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_identity_info,
@@ -304,12 +368,65 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<ChatConversationInfo>> crateApiListChatConversations() {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 9, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_chat_conversation_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiListChatConversationsConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiListChatConversationsConstMeta =>
+      const TaskConstMeta(
+        debugName: "list_chat_conversations",
+        argNames: [],
+      );
+
+  @override
+  Future<List<ChatMessageInfo>> crateApiListChatMessages(
+      {required String conversationId,
+      required int limit,
+      required BigInt beforeSeq}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(conversationId, serializer);
+        sse_encode_u_32(limit, serializer);
+        sse_encode_u_64(beforeSeq, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 10, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_chat_message_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiListChatMessagesConstMeta,
+      argValues: [conversationId, limit, beforeSeq],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiListChatMessagesConstMeta => const TaskConstMeta(
+        debugName: "list_chat_messages",
+        argNames: ["conversationId", "limit", "beforeSeq"],
+      );
+
+  @override
   Future<List<PeerDevice>> crateApiListLocalPeers() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 8, port: port_);
+            funcId: 11, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_peer_device,
@@ -332,7 +449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 9, port: port_);
+            funcId: 12, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_transfer_task_info,
@@ -355,7 +472,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 10, port: port_);
+            funcId: 13, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_identity_info,
@@ -373,13 +490,63 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMarkConversationRead({required String conversationId}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(conversationId, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 14, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiMarkConversationReadConstMeta,
+      argValues: [conversationId],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiMarkConversationReadConstMeta =>
+      const TaskConstMeta(
+        debugName: "mark_conversation_read",
+        argNames: ["conversationId"],
+      );
+
+  @override
+  Future<void> crateApiMarkMessageAutoOpened({required String msgId}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(msgId, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 15, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiMarkMessageAutoOpenedConstMeta,
+      argValues: [msgId],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiMarkMessageAutoOpenedConstMeta =>
+      const TaskConstMeta(
+        debugName: "mark_message_auto_opened",
+        argNames: ["msgId"],
+      );
+
+  @override
   Future<void> crateApiPauseTransfer({required String taskId}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(taskId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 11, port: port_);
+            funcId: 16, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -404,7 +571,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_box_autoadd_register_request(request, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 12, port: port_);
+            funcId: 17, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_identity_info,
@@ -428,7 +595,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(taskId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 13, port: port_);
+            funcId: 18, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -452,7 +619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(deviceId, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 14, port: port_);
+            funcId: 19, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -470,6 +637,133 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<TransferTaskInfo> crateApiSendBroadcastFile(
+      {required String localPath,
+      required int ttlHours,
+      required bool cleanupSource}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(localPath, serializer);
+        sse_encode_u_32(ttlHours, serializer);
+        sse_encode_bool(cleanupSource, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 20, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_transfer_task_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiSendBroadcastFileConstMeta,
+      argValues: [localPath, ttlHours, cleanupSource],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiSendBroadcastFileConstMeta => const TaskConstMeta(
+        debugName: "send_broadcast_file",
+        argNames: ["localPath", "ttlHours", "cleanupSource"],
+      );
+
+  @override
+  Future<TransferTaskInfo> crateApiSendChatAttachment(
+      {required String conversationId,
+      required String toDeviceId,
+      required String localPath,
+      int? ttlHours,
+      required bool cleanupSource}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(conversationId, serializer);
+        sse_encode_String(toDeviceId, serializer);
+        sse_encode_String(localPath, serializer);
+        sse_encode_opt_box_autoadd_u_32(ttlHours, serializer);
+        sse_encode_bool(cleanupSource, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 21, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_transfer_task_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiSendChatAttachmentConstMeta,
+      argValues: [
+        conversationId,
+        toDeviceId,
+        localPath,
+        ttlHours,
+        cleanupSource
+      ],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiSendChatAttachmentConstMeta => const TaskConstMeta(
+        debugName: "send_chat_attachment",
+        argNames: [
+          "conversationId",
+          "toDeviceId",
+          "localPath",
+          "ttlHours",
+          "cleanupSource"
+        ],
+      );
+
+  @override
+  Future<ChatMessageInfo> crateApiSendChatMessage(
+      {required String conversationId,
+      required String toDeviceId,
+      required String kind,
+      required String content,
+      String? url,
+      String? title,
+      required bool openAction}) {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(conversationId, serializer);
+        sse_encode_String(toDeviceId, serializer);
+        sse_encode_String(kind, serializer);
+        sse_encode_String(content, serializer);
+        sse_encode_opt_String(url, serializer);
+        sse_encode_opt_String(title, serializer);
+        sse_encode_bool(openAction, serializer);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 22, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_chat_message_info,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiSendChatMessageConstMeta,
+      argValues: [
+        conversationId,
+        toDeviceId,
+        kind,
+        content,
+        url,
+        title,
+        openAction
+      ],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiSendChatMessageConstMeta => const TaskConstMeta(
+        debugName: "send_chat_message",
+        argNames: [
+          "conversationId",
+          "toDeviceId",
+          "kind",
+          "content",
+          "url",
+          "title",
+          "openAction"
+        ],
+      );
+
+  @override
   Future<TransferTaskInfo> crateApiSendFile(
       {required String toDeviceId,
       required String localPath,
@@ -481,7 +775,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(localPath, serializer);
         sse_encode_bool(cleanupSource, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 15, port: port_);
+            funcId: 23, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_transfer_task_info,
@@ -506,7 +800,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_StreamSink_String_Sse(sink, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 16, port: port_);
+            funcId: 24, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -525,12 +819,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<int> crateApiSyncChatMessages() {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 25, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_u_32,
+        decodeErrorData: sse_decode_core_error,
+      ),
+      constMeta: kCrateApiSyncChatMessagesConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiSyncChatMessagesConstMeta => const TaskConstMeta(
+        debugName: "sync_chat_messages",
+        argNames: [],
+      );
+
+  @override
   Future<List<TransferTaskInfo>> crateApiSyncIncomingTransfers() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 17, port: port_);
+            funcId: 26, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_transfer_task_info,
@@ -554,7 +871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 18, port: port_);
+            funcId: 27, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_peer_device,
@@ -577,7 +894,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 19, port: port_);
+            funcId: 28, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -604,7 +921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_opt_String(certFp, serializer);
         sse_encode_list_lan_endpoint(endpoints, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 20, port: port_);
+            funcId: 29, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -646,6 +963,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatMessageInfo dco_decode_box_autoadd_chat_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_message_info(raw);
+  }
+
+  @protected
   CoreInitConfig dco_decode_box_autoadd_core_init_config(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_core_init_config(raw);
@@ -673,6 +996,52 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
+  }
+
+  @protected
+  ChatConversationInfo dco_decode_chat_conversation_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return ChatConversationInfo(
+      conversationId: dco_decode_String(arr[0]),
+      isGroup: dco_decode_bool(arr[1]),
+      peerDeviceId: dco_decode_String(arr[2]),
+      title: dco_decode_String(arr[3]),
+      unreadCount: dco_decode_u_32(arr[4]),
+      lastMessage: dco_decode_opt_box_autoadd_chat_message_info(arr[5]),
+      updatedAt: dco_decode_i_64(arr[6]),
+    );
+  }
+
+  @protected
+  ChatMessageInfo dco_decode_chat_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
+    return ChatMessageInfo(
+      msgId: dco_decode_String(arr[0]),
+      seq: dco_decode_u_64(arr[1]),
+      conversationId: dco_decode_String(arr[2]),
+      fromDeviceId: dco_decode_String(arr[3]),
+      toDeviceId: dco_decode_String(arr[4]),
+      kind: dco_decode_String(arr[5]),
+      content: dco_decode_String(arr[6]),
+      url: dco_decode_opt_String(arr[7]),
+      title: dco_decode_opt_String(arr[8]),
+      openAction: dco_decode_bool(arr[9]),
+      taskId: dco_decode_opt_String(arr[10]),
+      metaJson: dco_decode_String(arr[11]),
+      localPath: dco_decode_opt_String(arr[12]),
+      downloadStatus: dco_decode_String(arr[13]),
+      status: dco_decode_String(arr[14]),
+      autoOpened: dco_decode_bool(arr[15]),
+      createdAt: dco_decode_i_64(arr[16]),
+      read: dco_decode_bool(arr[17]),
+      errorMessage: dco_decode_opt_String(arr[18]),
+    );
   }
 
   @protected
@@ -784,6 +1153,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChatConversationInfo> dco_decode_list_chat_conversation_info(
+      dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_chat_conversation_info)
+        .toList();
+  }
+
+  @protected
+  List<ChatMessageInfo> dco_decode_list_chat_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_chat_message_info).toList();
+  }
+
+  @protected
   List<LanEndpoint> dco_decode_list_lan_endpoint(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_lan_endpoint).toList();
@@ -817,6 +1201,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  ChatMessageInfo? dco_decode_opt_box_autoadd_chat_message_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_chat_message_info(raw);
   }
 
   @protected
@@ -969,6 +1359,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatMessageInfo sse_decode_box_autoadd_chat_message_info(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_message_info(deserializer));
+  }
+
+  @protected
   CoreInitConfig sse_decode_box_autoadd_core_init_config(
       SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -998,6 +1395,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
+  }
+
+  @protected
+  ChatConversationInfo sse_decode_chat_conversation_info(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_conversationId = sse_decode_String(deserializer);
+    var var_isGroup = sse_decode_bool(deserializer);
+    var var_peerDeviceId = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_unreadCount = sse_decode_u_32(deserializer);
+    var var_lastMessage =
+        sse_decode_opt_box_autoadd_chat_message_info(deserializer);
+    var var_updatedAt = sse_decode_i_64(deserializer);
+    return ChatConversationInfo(
+        conversationId: var_conversationId,
+        isGroup: var_isGroup,
+        peerDeviceId: var_peerDeviceId,
+        title: var_title,
+        unreadCount: var_unreadCount,
+        lastMessage: var_lastMessage,
+        updatedAt: var_updatedAt);
+  }
+
+  @protected
+  ChatMessageInfo sse_decode_chat_message_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_msgId = sse_decode_String(deserializer);
+    var var_seq = sse_decode_u_64(deserializer);
+    var var_conversationId = sse_decode_String(deserializer);
+    var var_fromDeviceId = sse_decode_String(deserializer);
+    var var_toDeviceId = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_content = sse_decode_String(deserializer);
+    var var_url = sse_decode_opt_String(deserializer);
+    var var_title = sse_decode_opt_String(deserializer);
+    var var_openAction = sse_decode_bool(deserializer);
+    var var_taskId = sse_decode_opt_String(deserializer);
+    var var_metaJson = sse_decode_String(deserializer);
+    var var_localPath = sse_decode_opt_String(deserializer);
+    var var_downloadStatus = sse_decode_String(deserializer);
+    var var_status = sse_decode_String(deserializer);
+    var var_autoOpened = sse_decode_bool(deserializer);
+    var var_createdAt = sse_decode_i_64(deserializer);
+    var var_read = sse_decode_bool(deserializer);
+    var var_errorMessage = sse_decode_opt_String(deserializer);
+    return ChatMessageInfo(
+        msgId: var_msgId,
+        seq: var_seq,
+        conversationId: var_conversationId,
+        fromDeviceId: var_fromDeviceId,
+        toDeviceId: var_toDeviceId,
+        kind: var_kind,
+        content: var_content,
+        url: var_url,
+        title: var_title,
+        openAction: var_openAction,
+        taskId: var_taskId,
+        metaJson: var_metaJson,
+        localPath: var_localPath,
+        downloadStatus: var_downloadStatus,
+        status: var_status,
+        autoOpened: var_autoOpened,
+        createdAt: var_createdAt,
+        read: var_read,
+        errorMessage: var_errorMessage);
   }
 
   @protected
@@ -1115,6 +1578,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChatConversationInfo> sse_decode_list_chat_conversation_info(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChatConversationInfo>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_chat_conversation_info(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ChatMessageInfo> sse_decode_list_chat_message_info(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChatMessageInfo>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_chat_message_info(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<LanEndpoint> sse_decode_list_lan_endpoint(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -1177,6 +1666,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ChatMessageInfo? sse_decode_opt_box_autoadd_chat_message_info(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_chat_message_info(deserializer));
     } else {
       return null;
     }
@@ -1368,6 +1869,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_chat_message_info(
+      ChatMessageInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_message_info(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_core_init_config(
       CoreInitConfig self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1398,6 +1906,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_conversation_info(
+      ChatConversationInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.conversationId, serializer);
+    sse_encode_bool(self.isGroup, serializer);
+    sse_encode_String(self.peerDeviceId, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_u_32(self.unreadCount, serializer);
+    sse_encode_opt_box_autoadd_chat_message_info(self.lastMessage, serializer);
+    sse_encode_i_64(self.updatedAt, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_message_info(
+      ChatMessageInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.msgId, serializer);
+    sse_encode_u_64(self.seq, serializer);
+    sse_encode_String(self.conversationId, serializer);
+    sse_encode_String(self.fromDeviceId, serializer);
+    sse_encode_String(self.toDeviceId, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.content, serializer);
+    sse_encode_opt_String(self.url, serializer);
+    sse_encode_opt_String(self.title, serializer);
+    sse_encode_bool(self.openAction, serializer);
+    sse_encode_opt_String(self.taskId, serializer);
+    sse_encode_String(self.metaJson, serializer);
+    sse_encode_opt_String(self.localPath, serializer);
+    sse_encode_String(self.downloadStatus, serializer);
+    sse_encode_String(self.status, serializer);
+    sse_encode_bool(self.autoOpened, serializer);
+    sse_encode_i_64(self.createdAt, serializer);
+    sse_encode_bool(self.read, serializer);
+    sse_encode_opt_String(self.errorMessage, serializer);
   }
 
   @protected
@@ -1494,6 +2040,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_chat_conversation_info(
+      List<ChatConversationInfo> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_chat_conversation_info(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_chat_message_info(
+      List<ChatMessageInfo> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_chat_message_info(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_lan_endpoint(
       List<LanEndpoint> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1548,6 +2114,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_chat_message_info(
+      ChatMessageInfo? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_chat_message_info(self, serializer);
     }
   }
 

@@ -49,6 +49,24 @@ class NotificationService {
     }
   }
 
+  /// 链接通知：Android 点击直接用浏览器打开；其余平台退化为普通通知。
+  static Future<void> showLink(String title, String body, String url) async {
+    if (!enabled) return;
+    if (!Platform.isAndroid) {
+      await show(title, body);
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('showLink', <String, String>{
+        'title': title,
+        'body': body,
+        'url': url,
+      });
+    } catch (_) {
+      fallback?.call(title, body);
+    }
+  }
+
   /// Android 13+ 需要运行时通知权限（由原生侧请求）。
   static Future<void> requestPermission() async {
     if (!Platform.isAndroid) return;

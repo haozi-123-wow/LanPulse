@@ -33,7 +33,8 @@ Future<void> main(List<String> args) async {
 
   // 无文件启动时只唤醒已有实例（Windows/Linux 后台常驻）。
   if (sendFiles.isEmpty) {
-    final forwarded = await SingleInstance.tryForward(const [], show: !autostart);
+    final forwarded =
+        await SingleInstance.tryForward(const [], show: !autostart);
     if (forwarded) {
       exit(0);
     }
@@ -77,6 +78,11 @@ Future<void> main(List<String> args) async {
     final paths = batch.where((path) => File(path).existsSync()).toList();
     _logQuickSend('ipc received=${batch.length} existing=${paths.length}');
     if (paths.isEmpty) return;
+    // 默认目标直发：不弹浮层、不抢焦点，后台发送后用系统通知反馈。
+    if (state.bootstrapped && await state.tryDirectSendFiles(paths)) {
+      _logQuickSend('direct sent to default target');
+      return;
+    }
     final overlay = appNavigatorKey.currentState?.overlay;
     if (overlay != null && state.bootstrapped) {
       QuickSendOverlay.showOn(overlay, state, paths);
@@ -85,8 +91,10 @@ Future<void> main(List<String> args) async {
       unawaited(_raiseWindow());
     } else {
       state.enqueueShareFiles(paths);
-      NotificationService.show('LanPulse', '收到 ${paths.length} 个文件，请在传输页选择设备发送');
-      _logQuickSend('queued pending share (overlay=$overlay bootstrapped=${state.bootstrapped})');
+      NotificationService.show(
+          'LanPulse', '收到 ${paths.length} 个文件，请在传输页选择设备发送');
+      _logQuickSend(
+          'queued pending share (overlay=$overlay bootstrapped=${state.bootstrapped})');
     }
   }, onShow: () async {
     _logQuickSend('show requested by second launch');
@@ -129,12 +137,8 @@ class _MainWindowListener extends WindowListener {
 Future<void> _raiseWindow() async {
   if (Platform.isAndroid) return;
   try {
-    await windowManager
-        .show()
-        .timeout(const Duration(milliseconds: 500));
-    await windowManager
-        .focus()
-        .timeout(const Duration(milliseconds: 500));
+    await windowManager.show().timeout(const Duration(milliseconds: 500));
+    await windowManager.focus().timeout(const Duration(milliseconds: 500));
   } catch (error) {
     _logQuickSend('focus failed: $error');
   }
@@ -218,6 +222,8 @@ class LanPulseApp extends StatelessWidget {
             return QuickSendPage(
               state: state,
               files: quickSendFiles,
+              autoSend: state.settings.quickSendToDefaultDirectly &&
+                  state.resolveDefaultSendTarget() != null,
               onClose: () => exit(0),
             );
           }

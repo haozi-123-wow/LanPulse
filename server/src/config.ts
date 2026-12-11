@@ -51,6 +51,10 @@ export interface TransferConfig {
   signExpiresSec: number;
   /** 任务记录保留时长（毫秒） */
   taskTtlMs: number;
+  /** 群发附件保留时长上限（小时） */
+  maxBroadcastTtlHours: number;
+  /** 过期任务清理间隔（毫秒），0 表示不启动后台清理 */
+  cleanupIntervalMs: number;
 }
 
 export interface AppConfig {
@@ -134,6 +138,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       chunkSize: intEnv(env, 'TRANSFER_CHUNK_SIZE', 8 * 1024 * 1024),
       signExpiresSec: intEnv(env, 'TRANSFER_SIGN_EXPIRES_SEC', 900),
       taskTtlMs: intEnv(env, 'TRANSFER_TASK_TTL_MS', 72 * 3600 * 1000),
+      maxBroadcastTtlHours: intEnv(env, 'TRANSFER_MAX_BROADCAST_TTL_HOURS', 720),
+      cleanupIntervalMs: intEnv(env, 'TRANSFER_CLEANUP_INTERVAL_MS', 60_000),
     },
     auth: {
       timeWindowMs: intEnv(env, 'AUTH_TIME_WINDOW_MS', 120_000),

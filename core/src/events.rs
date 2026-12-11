@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::models::{PeerDevice, TransferTaskInfo};
+use crate::models::{ChatMessageInfo, PeerDevice, TransferTaskInfo};
 
 /// WSS 连接状态（对应文档 §6.3 的事件枚举）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,24 @@ pub enum CoreEvent {
     TransferStateChanged {
         task_id: String,
         status: String,
+        local_path: Option<String>,
+        error_message: Option<String>,
+    },
+    /// 新聊天消息（实时 WSS 或历史追平）
+    ChatMessageReceived {
+        message: ChatMessageInfo,
+        is_realtime: bool,
+    },
+    /// 聊天附件下载进度（由 transfer 进度转换）
+    ChatAttachmentProgress {
+        msg_id: String,
+        done_bytes: u64,
+        total_bytes: u64,
+    },
+    /// 聊天附件下载状态变化
+    ChatAttachmentStateChanged {
+        msg_id: String,
+        download_status: String,
         local_path: Option<String>,
         error_message: Option<String>,
     },

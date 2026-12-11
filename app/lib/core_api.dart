@@ -143,6 +143,19 @@ class CoreApi {
     return _transfer(task);
   }
 
+  static Future<AppTransfer> sendBroadcastFile({
+    required String localPath,
+    required int ttlHours,
+    bool cleanupSource = false,
+  }) async {
+    final task = await rust.sendBroadcastFile(
+      localPath: localPath,
+      ttlHours: ttlHours,
+      cleanupSource: cleanupSource,
+    );
+    return _transfer(task);
+  }
+
   static Future<AppTransfer> acceptFile({
     required String taskId,
     required String saveDir,
@@ -187,4 +200,114 @@ class CoreApi {
     }
     return const {'kind': 'unknown'};
   }
+  // ---------- 聊天 ----------
+
+  static Map<String, dynamic> _parseMeta(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return const <String, dynamic>{};
+  }
+
+  static AppMessage _message(rust_models.ChatMessageInfo info) => AppMessage(
+        msgId: info.msgId,
+        seq: info.seq.toInt(),
+        conversationId: info.conversationId,
+        fromDeviceId: info.fromDeviceId,
+        toDeviceId: info.toDeviceId,
+        kind: info.kind,
+        content: info.content,
+        url: info.url,
+        title: info.title,
+        openAction: info.openAction,
+        taskId: info.taskId,
+        meta: _parseMeta(info.metaJson),
+        localPath: info.localPath,
+        downloadStatus: info.downloadStatus,
+        status: info.status,
+        autoOpened: info.autoOpened,
+        createdAt: info.createdAt.toInt(),
+        read: info.read,
+        errorMessage: info.errorMessage,
+      );
+
+  static Future<int> syncChatMessages() => rust.syncChatMessages();
+
+  static Future<AppMessage> sendChatMessage({
+    required String conversationId,
+    required String toDeviceId,
+    required String kind,
+    required String content,
+    String? url,
+    String? title,
+    bool openAction = false,
+  }) async =>
+      _message(await rust.sendChatMessage(
+        conversationId: conversationId,
+        toDeviceId: toDeviceId,
+        kind: kind,
+        content: content,
+        url: url,
+        title: title,
+        openAction: openAction,
+      ));
+
+  static Future<void> sendChatAttachment({
+    required String conversationId,
+    required String toDeviceId,
+    required String localPath,
+    int? ttlHours,
+    bool cleanupSource = false,
+  }) async {
+    await rust.sendChatAttachment(
+      conversationId: conversationId,
+      toDeviceId: toDeviceId,
+      localPath: localPath,
+      ttlHours: ttlHours,
+      cleanupSource: cleanupSource,
+    );
+  }
+
+  static Future<AppMessage> downloadChatAttachment({
+    required String msgId,
+    required String saveDir,
+  }) async =>
+      _message(
+          await rust.downloadChatAttachment(msgId: msgId, saveDir: saveDir));
+
+  static Future<List<AppConversation>> listChatConversations() async {
+    final rows = await rust.listChatConversations();
+    return rows
+        .map((item) => AppConversation(
+              conversationId: item.conversationId,
+              isGroup: item.isGroup,
+              peerDeviceId: item.peerDeviceId,
+              title: item.title,
+              unreadCount: item.unreadCount,
+              lastMessage:
+                  item.lastMessage == null ? null : _message(item.lastMessage!),
+              updatedAt: item.updatedAt.toInt(),
+            ))
+        .toList(growable: false);
+  }
+
+  static Future<List<AppMessage>> listChatMessages({
+    required String conversationId,
+    int limit = 100,
+    int beforeSeq = 0,
+  }) async {
+    final rows = await rust.listChatMessages(
+      conversationId: conversationId,
+      limit: limit,
+      beforeSeq: BigInt.from(beforeSeq),
+    );
+    return rows.map(_message).toList(growable: false);
+  }
+
+  static Future<void> markConversationRead(String conversationId) =>
+      rust.markConversationRead(conversationId: conversationId);
+
+  static Future<void> markMessageAutoOpened(String msgId) =>
+      rust.markMessageAutoOpened(msgId: msgId);
 }

@@ -1,7 +1,9 @@
 package com.lanpulse.lanpulse_app
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,6 +17,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.content.ContentValues
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -34,10 +37,13 @@ class MainActivity : FlutterActivity() {
     private val channelName = "lanpulse/share"
     private val filesChannelName = "lanpulse/files"
     private val notifyChannelName = "lanpulse/notify"
+    private val linkChannelName = "lanpulse/link"
     private val notificationChannelId = "lanpulse_transfers"
+    private val linkNotificationChannelId = "lanpulse_links"
     private val io = Executors.newSingleThreadExecutor()
     private var channel: MethodChannel? = null
     private val pendingPaths = mutableListOf<String>()
+    private val pendingTexts = mutableListOf<String>()
     private var pendingPick: MethodChannel.Result? = null
     private var pendingTree: MethodChannel.Result? = null
     private val pickRequestCode = 4821
@@ -47,12 +53,35 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         channel = methodChannel
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, linkChannelName)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "open") {
+                    val url = call.argument<String>("url") ?: ""
+                    val opened = openExternalLink(url)
+                    if (opened) result.success(null)
+                    else result.error("BAD_URL", "只能打开 http/https 链接", null)
+                } else {
+                    result.notImplemented()
+                }
+            }
         // 冷启动时 Dart 尚未注册回调，不能直接 push；由 Dart 初始化完成后主动拉取。
         methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "finishQuickShare" -> {
+                    val message = call.argument<String>("message") ?: "已开始发送"
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    moveTaskToBack(true)
+                    result.success(null)
+                }
                 "getInitialSharedFiles" -> {
                     val batch = pendingPaths.toList()
                     pendingPaths.clear()
+                    result.success(batch)
+                }
+                "getInitialSharedText" -> {
+                    val batch = pendingTexts.toList()
+                    pendingTexts.clear()
                     result.success(batch)
                 }
                 else -> result.notImplemented()
@@ -171,6 +200,14 @@ class MainActivity : FlutterActivity() {
         val notifyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notifyChannelName)
         notifyChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "showLink" -> {
+                    showLinkNotification(
+                        call.argument<String>("title") ?: "LanPulse 链接",
+                        call.argument<String>("body") ?: "",
+                        call.argument<String>("url") ?: "",
+                    )
+                    result.success(null)
+                }
                 "show" -> {
                     showNotification(
                         call.argument<String>("title") ?: "LanPulse",
@@ -288,6 +325,15 @@ class MainActivity : FlutterActivity() {
                     ),
                 )
             }
+            if (manager.getNotificationChannel(linkNotificationChannelId) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        linkNotificationChannelId,
+                        "链接通知",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ),
+                )
+            }
         }
     }
 
@@ -306,11 +352,67 @@ class MainActivity : FlutterActivity() {
             else ->
                 intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
         }
-        if (uris.isEmpty()) return
+        if (uris.isEmpty()) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            val merged = listOfNotNull(subject, text).joinToString("\n").trim()
+            if (merged.isNotEmpty()) {
+                runOnUiThread { pushText(merged) }
+            }
+            return
+        }
         io.execute {
             val paths = uris.mapNotNull { copyToInbox(it) }
             runOnUiThread { push(paths) }
         }
+    }
+
+    private fun openExternalLink(url: String): Boolean {
+        return try {
+            val uri = Uri.parse(url)
+            if (uri.scheme != "http" && uri.scheme != "https") return false
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun showLinkNotification(title: String, body: String, url: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val uri = Uri.parse(url)
+        if (uri.scheme != "http" && uri.scheme != "https") return
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, linkNotificationChannelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+        manager.notify((System.currentTimeMillis() and 0x7fffffff).toInt(), builder.build())
     }
 
     private fun copyToInbox(uri: Uri): String? {
@@ -360,6 +462,27 @@ class MainActivity : FlutterActivity() {
                 override fun notImplemented() {
                     // Dart 侧尚未注册处理器：留在队列里，等它主动拉取。
                     pendingPaths.addAll(paths)
+                }
+            },
+        )
+    }
+
+    private fun pushText(text: String) {
+        val channel = channel
+        if (channel == null) {
+            pendingTexts.add(text)
+            return
+        }
+        channel.invokeMethod(
+            "shareText",
+            mapOf("text" to text),
+            object : MethodChannel.Result {
+                override fun success(result: Any?) = Unit
+                override fun error(code: String, message: String?, details: Any?) {
+                    pendingTexts.add(text)
+                }
+                override fun notImplemented() {
+                    pendingTexts.add(text)
                 }
             },
         )

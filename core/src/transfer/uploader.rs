@@ -304,6 +304,9 @@ async fn finish(
             }
             let _ = manager.update_state(&task_id, "done", done, None);
             if let Some(task) = &task {
+                if task.peer_device_id == "*" {
+                    manager.post_upload_message(task).await;
+                }
                 manager.cleanup_source(task);
             }
         }

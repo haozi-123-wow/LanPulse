@@ -9,7 +9,8 @@ import 'dart:io';
 /// 端口号写入 %LOCALAPPDATA%\LanPulse\ipc-port（Dart 无原生 Named Pipe 支持，
 /// 以本地回环端口作为等价实现，见 README 的说明）。
 class SingleInstance {
-  static Future<bool> tryForward(List<String> files, {bool show = false}) async {
+  static Future<bool> tryForward(List<String> files,
+      {bool show = false}) async {
     if (files.isEmpty && !show) return false;
     final payload = jsonEncode({'files': files, 'show': show});
 

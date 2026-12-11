@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../models.dart';
 import '../shortcut_installer.dart';
 import '../window_lifecycle.dart';
+import 'chat_page.dart';
 
 /// 设备列表页：本机信息、同组设备、在线状态、吊销与连接状态。
 class DeviceListPage extends StatelessWidget {
@@ -120,6 +121,7 @@ class DeviceListPage extends StatelessWidget {
 
   Future<void> _showPeerMenu(BuildContext context, AppPeer peer) async {
     final autoAccept = state.settings.shouldAutoAccept(peer.deviceId);
+    final isDefault = state.settings.defaultSendDeviceId == peer.deviceId;
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (sheetContext) => SafeArea(
@@ -132,7 +134,13 @@ class DeviceListPage extends StatelessWidget {
               onTap: () => Navigator.pop(sheetContext, 'auto'),
             ),
             ListTile(
-              leading: Icon(Icons.block, color: Theme.of(context).colorScheme.error),
+              leading: const Icon(Icons.send_outlined),
+              title: Text(isDefault ? '取消默认发送设备' : '设为默认发送设备'),
+              onTap: () => Navigator.pop(sheetContext, 'default'),
+            ),
+            ListTile(
+              leading:
+                  Icon(Icons.block, color: Theme.of(context).colorScheme.error),
               title: const Text('吊销此设备'),
               onTap: () => Navigator.pop(sheetContext, 'revoke'),
             ),
@@ -142,6 +150,8 @@ class DeviceListPage extends StatelessWidget {
     );
     if (action == 'auto') {
       await state.setAutoAcceptPeer(peer.deviceId, !autoAccept);
+    } else if (action == 'default') {
+      await state.setDefaultSendDevice(isDefault ? null : peer.deviceId);
     } else if (action == 'revoke') {
       if (!context.mounted) return;
       await _confirmRevoke(context, peer);
@@ -166,6 +176,18 @@ class DeviceListPage extends StatelessWidget {
                   value: state.settings.notificationsEnabled,
                   onChanged: (value) async {
                     await state.setNotificationsEnabled(value);
+                    setDialogState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('默认目标直接发送'),
+                  subtitle: const Text(
+                    '右键菜单与系统分享使用默认目标时不再弹确认面板；对端离线会走云端中转',
+                  ),
+                  value: state.settings.quickSendToDefaultDirectly,
+                  onChanged: (value) async {
+                    await state.setQuickSendToDefaultDirectly(value);
                     setDialogState(() {});
                   },
                 ),
@@ -236,24 +258,65 @@ class DeviceListPage extends StatelessWidget {
                   ),
                 ),
                 DropdownButtonFormField<String>(
-                  value: state.settings.defaultSendDeviceId,
+                  value: (state.settings.defaultSendDeviceId ==
+                                  AppState.groupTarget &&
+                              state.identity?.isActive == true) ||
+                          state.peers.any((peer) =>
+                              peer.deviceId ==
+                              state.settings.defaultSendDeviceId)
+                      ? state.settings.defaultSendDeviceId
+                      : null,
                   decoration: const InputDecoration(
-                    labelText: '默认发送设备',
+                    labelText: '默认发送目标',
                     isDense: true,
                   ),
                   items: <DropdownMenuItem<String>>[
                     const DropdownMenuItem<String>(
                       value: null,
-                      child: Text('不设置'),
+                      child: Text('每次询问'),
                     ),
+                    if (state.identity?.isActive == true)
+                      const DropdownMenuItem<String>(
+                        value: AppState.groupTarget,
+                        child: Text('全部设备（群发）'),
+                      ),
                     for (final peer in state.peers)
                       DropdownMenuItem<String>(
                         value: peer.deviceId,
-                        child: Text(peer.name),
+                        child: Text(
+                          peer.online ? peer.name : '${peer.name}（离线）',
+                        ),
                       ),
                   ],
                   onChanged: (value) async {
                     await state.setDefaultSendDevice(value);
+                    setDialogState(() {});
+                  },
+                ),
+                DropdownButtonFormField<int>(
+                  value: state.settings.defaultBroadcastTtlHours,
+                  decoration: const InputDecoration(
+                    labelText: '群发文件保留时长',
+                    isDense: true,
+                  ),
+                  items: const <DropdownMenuItem<int>>[
+                    DropdownMenuItem(value: 24, child: Text('24 小时')),
+                    DropdownMenuItem(value: 168, child: Text('7 天')),
+                    DropdownMenuItem(value: 720, child: Text('30 天')),
+                  ],
+                  onChanged: (value) async {
+                    if (value == null) return;
+                    await state.setBroadcastTtlHours(value);
+                    setDialogState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动打开接收的链接'),
+                  subtitle: const Text('仅限自动接收设备发来的实时链接（60 秒内）'),
+                  value: state.settings.autoOpenLinks,
+                  onChanged: (value) async {
+                    await state.setAutoOpenLinks(value);
                     setDialogState(() {});
                   },
                 ),
@@ -324,7 +387,8 @@ class DeviceListPage extends StatelessWidget {
         ? await ShortcutInstaller.install()
         : await ShortcutInstaller.uninstall();
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -355,7 +419,8 @@ class DeviceListPage extends StatelessWidget {
           ),
           IconButton(
             tooltip: state.connected ? '断开连接' : '重新连接',
-            onPressed: state.revoked || state.busy ? null : state.toggleConnection,
+            onPressed:
+                state.revoked || state.busy ? null : state.toggleConnection,
             icon: Icon(state.connected ? Icons.link_off : Icons.link),
           ),
           if (Platform.isLinux || Platform.isWindows)
@@ -438,6 +503,19 @@ class DeviceListPage extends StatelessWidget {
                   ),
                   title: Text(peer.name),
                   subtitle: Text(_peerSubtitle(peer)),
+                  onTap: () {
+                    final conversation = state.dmConversationId(peer.deviceId);
+                    state.openChat(conversation);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ChatPage(
+                          state: state,
+                          conversationId: conversation,
+                          title: peer.name,
+                        ),
+                      ),
+                    );
+                  },
                   onLongPress: () => _showPeerMenu(context, peer),
                   trailing: peer.isActive
                       ? IconButton(

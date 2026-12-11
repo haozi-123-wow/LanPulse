@@ -16,9 +16,12 @@ class TransfersPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 离线设备也要能选：文件会先上传 COS，对端上线后自动追平。
     final activePeers = state.peers
-        .where((peer) => peer.isActive && peer.online)
-        .toList(growable: false);
+        .where((peer) =>
+            peer.isActive && peer.deviceId != state.identity?.deviceId)
+        .toList()
+      ..sort((a, b) => (b.online ? 1 : 0).compareTo(a.online ? 1 : 0));
     return Scaffold(
       appBar: AppBar(
         title: const Text('文件传输'),
@@ -67,7 +70,7 @@ class TransfersPage extends StatelessWidget {
   ) async {
     if (peers.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前没有在线设备')),
+        const SnackBar(content: Text('当前没有可用设备')),
       );
       return;
     }
@@ -99,9 +102,16 @@ class _SendDialogState extends State<_SendDialog> {
   void initState() {
     super.initState();
     final defaultId = widget.state.settings.defaultSendDeviceId;
-    _target = widget.peers.any((peer) => peer.deviceId == defaultId)
-        ? defaultId
-        : widget.peers.first.deviceId;
+    final canGroup = widget.state.identity?.isActive == true;
+    if (defaultId == AppState.groupTarget && canGroup) {
+      _target = AppState.groupTarget;
+    } else if (widget.peers.any((peer) => peer.deviceId == defaultId)) {
+      _target = defaultId;
+    } else if (widget.peers.isNotEmpty) {
+      _target = widget.peers.first.deviceId;
+    } else {
+      _target = canGroup ? AppState.groupTarget : null;
+    }
     _makeDefault = defaultId != null && defaultId == _target;
   }
 
@@ -166,12 +176,21 @@ class _SendDialogState extends State<_SendDialog> {
           children: <Widget>[
             DropdownButtonFormField<String>(
               value: _target,
-              decoration: const InputDecoration(labelText: '目标设备'),
+              decoration: const InputDecoration(labelText: '发送到'),
               items: <DropdownMenuItem<String>>[
+                if (widget.state.identity?.isActive == true)
+                  const DropdownMenuItem<String>(
+                    value: AppState.groupTarget,
+                    child: Text('全部设备（群发）'),
+                  ),
                 for (final peer in widget.peers)
                   DropdownMenuItem<String>(
                     value: peer.deviceId,
-                    child: Text('${peer.name}（${peer.platform}）'),
+                    child: Text(
+                      peer.online
+                          ? '${peer.name}（${peer.platform}）'
+                          : '${peer.name}（离线 · 云端中转）',
+                    ),
                   ),
               ],
               onChanged: (value) => setState(() => _target = value),
@@ -272,7 +291,6 @@ class _SendDialogState extends State<_SendDialog> {
   }
 }
 
-
 class _PendingShareCard extends StatefulWidget {
   const _PendingShareCard({required this.state, required this.peers});
 
@@ -291,10 +309,16 @@ class _PendingShareCardState extends State<_PendingShareCard> {
     final peers = widget.peers;
     final state = widget.state;
     final defaultId = state.settings.defaultSendDeviceId;
-    final preferred = peers.any((peer) => peer.deviceId == defaultId)
-        ? defaultId
+    final canGroup = state.identity?.isActive == true;
+    final targets = <String>[
+      if (canGroup) AppState.groupTarget,
+      for (final peer in peers) peer.deviceId,
+    ];
+    final preferred = defaultId == AppState.groupTarget && canGroup
+        ? AppState.groupTarget
         : (peers.isEmpty ? null : peers.first.deviceId);
-    final selected = _target ?? preferred;
+    final selected =
+        _target != null && targets.contains(_target) ? _target : preferred;
     return Card(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: Padding(
@@ -317,10 +341,17 @@ class _PendingShareCardState extends State<_PendingShareCard> {
                     value: selected,
                     decoration: const InputDecoration(labelText: '目标设备'),
                     items: [
+                      if (canGroup)
+                        const DropdownMenuItem<String>(
+                          value: AppState.groupTarget,
+                          child: Text('全部设备（群发）'),
+                        ),
                       for (final peer in peers)
-                        DropdownMenuItem(
+                        DropdownMenuItem<String>(
                           value: peer.deviceId,
-                          child: Text(peer.name),
+                          child: Text(
+                            peer.online ? peer.name : '${peer.name}（离线 · 云端中转）',
+                          ),
                         ),
                     ],
                     onChanged: (value) => setState(() => _target = value),
@@ -328,14 +359,10 @@ class _PendingShareCardState extends State<_PendingShareCard> {
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
-                  onPressed: peers.isEmpty
+                  onPressed: selected == null
                       ? null
                       : () async {
-                          final paths = state.pendingShareFiles
-                              .map((file) => file.path)
-                              .toList();
-                          await state.sendFiles(paths, selected!);
-                          state.clearPendingShareFiles();
+                          await state.sendPendingShareFiles(selected!);
                         },
                   child: const Text('发送'),
                 ),
@@ -426,7 +453,8 @@ class _TransferCard extends StatelessWidget {
                 if (task.status == 'done' &&
                     state.displayPath(task).isNotEmpty) ...<Widget>[
                   TextButton.icon(
-                    onPressed: () => FileActions.openFile(state.displayPath(task)),
+                    onPressed: () =>
+                        FileActions.openFile(state.displayPath(task)),
                     icon: const Icon(Icons.open_in_new, size: 16),
                     label: const Text('打开'),
                   ),

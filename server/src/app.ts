@@ -9,6 +9,8 @@ import { healthRoutes } from './routes/health.js';
 import { deviceRoutes } from './routes/devices.js';
 import { transferRoutes } from './routes/transfers.js';
 import { mockCosRoutes } from './routes/mock-cos.js';
+import { messageRoutes } from './routes/messages.js';
+import { cleanupExpiredTasks } from './transfer/cleanup.js';
 import { createCosProvider } from './cos/index.js';
 import { MockCosProvider } from './cos/mock.js';
 import type { CosProvider } from './cos/types.js';
@@ -106,13 +108,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
   await app.register(deviceRoutes, { prefix: '/api/v1' });
   await app.register(transferRoutes, { prefix: '/api/v1' });
+  await app.register(messageRoutes, { prefix: '/api/v1' });
   if (cosProvider instanceof MockCosProvider) {
     await app.register(mockCosRoutes, { provider: cosProvider });
   }
 
   hub.attach(app.server);
 
+  // 群发附件必须等 TTL 到期统一清理；定时器 unref，测试进程不会被挂住。
+  let cleanupTimer: NodeJS.Timeout | null = null;
+  if (config.transfer.cleanupIntervalMs > 0) {
+    cleanupTimer = setInterval(() => {
+      void cleanupExpiredTasks(
+        db,
+        cosProvider,
+        Date.now(),
+        100,
+        app.log,
+      ).catch((err) => app.log.warn({ err }, '过期任务清理轮询失败'));
+    }, config.transfer.cleanupIntervalMs);
+    cleanupTimer.unref();
+  }
+
   app.addHook('onClose', async () => {
+    if (cleanupTimer) clearInterval(cleanupTimer);
     nonces.dispose();
     await hub.close();
     await db.end();

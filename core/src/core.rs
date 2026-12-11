@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
@@ -13,7 +13,10 @@ use crate::crypto;
 use crate::error::CoreError;
 use crate::events::{CoreEvent, WsState};
 use crate::http_client::{parse_peer, sign_register_proof, ApiClient};
-use crate::models::{CoreInitConfig, IdentityInfo, PeerDevice, TransferTaskInfo};
+use crate::models::{
+    ChatConversationInfo, ChatMessageInfo, CoreInitConfig, IdentityInfo, PeerDevice,
+    TransferTaskInfo,
+};
 use crate::storage::Storage;
 use crate::transfer::TransferManager;
 
@@ -177,6 +180,7 @@ impl Core {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let storage = Arc::new(StdMutex::new(storage));
         let transfers = Arc::new(TransferManager::new(
+            identity.device_id.clone(),
             Arc::clone(&api),
             Arc::clone(&storage),
             events.clone(),
@@ -362,6 +366,9 @@ impl Core {
         self.revoked.store(false, Ordering::SeqCst);
         let roster = self.api.get_devices(0).await?;
         let _ = self.apply_roster(&roster).await?;
+        if let Err(error) = self.sync_chat_messages().await {
+            tracing::warn!(%error, "登录后追平消息失败");
+        }
         Ok(self.identity.read().await.clone())
     }
 
@@ -438,6 +445,33 @@ impl Core {
         }
         self.transfers
             .send_file(to_device_id, local_path, cleanup_source)
+            .await
+    }
+
+    /// 群发文件到同组全部设备：上传 `to="*"` 的 COS 任务，完成后写一条
+    /// `group:<gid>` 消息；接收设备通过消息系统领取。
+    pub async fn send_broadcast_file(
+        self: &Arc<Self>,
+        local_path: &str,
+        ttl_hours: u32,
+        cleanup_source: bool,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        if !(1..=720).contains(&ttl_hours) {
+            return Err(CoreError::InvalidArgument(
+                "群发保留时长需为 1~720 小时".into(),
+            ));
+        }
+        let identity = self.identity.read().await.clone();
+        if identity.status != "active" {
+            return Err(CoreError::InvalidArgument("设备尚未注册/已吊销".into()));
+        }
+        if identity.group_id.is_empty() {
+            return Err(CoreError::InvalidArgument("尚未加入分组".into()));
+        }
+        self.transfers
+            .set_conversation_id(Some(format!("group:{}", identity.group_id)));
+        self.transfers
+            .send_broadcast_file(ttl_hours, local_path, cleanup_source)
             .await
     }
 
@@ -725,6 +759,11 @@ impl Core {
             Err(_) => tracing::warn!("同步待收传输任务超时"),
             Ok(Ok(_)) => {}
         }
+        match tokio::time::timeout(Duration::from_secs(10), self.sync_chat_messages()).await {
+            Ok(Err(error)) => tracing::warn!(%error, "上线后追平消息失败"),
+            Err(_) => tracing::warn!("上线后追平消息超时"),
+            Ok(Ok(_)) => {}
+        }
 
         let mut end = SessionEnd::Closed;
         // 客户端 30s 心跳：服务端只做 90s 入站超时，不主动 ping，必须由客户端刷新。
@@ -861,6 +900,26 @@ impl Core {
             }
             Some("file_cancel") => self.transfers.on_file_cancel(&value["payload"]),
             Some("file_completed") => self.transfers.on_file_completed(&value["payload"]),
+            Some("chat_message") => {
+                let payload = &value["payload"];
+                if let Some(message) = ChatMessageInfo::from_server(payload) {
+                    let is_new = self
+                        .storage()
+                        .has_chat_message(&message.msg_id)
+                        .map(|exists| !exists)
+                        .unwrap_or(true);
+                    if let Err(error) = self.storage().upsert_chat_message(&message) {
+                        tracing::warn!(%error, "写入实时消息失败");
+                    }
+                    let _ = self.storage().set_chat_last_seq(message.seq);
+                    if is_new {
+                        self.emit(CoreEvent::ChatMessageReceived {
+                            message,
+                            is_realtime: true,
+                        });
+                    }
+                }
+            }
             Some("lan_endpoints_update") => {
                 let payload = &value["payload"];
                 let peer_id = payload["device_id"].as_str().unwrap_or_default();
@@ -898,5 +957,512 @@ impl Core {
                 }
             }
         }
+    }
+    // ---------- P4 聊天消息与附件 ----------
+
+    /// 循环追平服务端消息，直到 `has_more=false`。已存在的消息不会重复发事件。
+    pub async fn sync_chat_messages(&self) -> Result<u32, CoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(CoreError::Revoked);
+        }
+        let mut applied = 0u32;
+        for _ in 0..100 {
+            let after = self.storage().get_chat_last_seq()?;
+            let data = self.api.list_messages(after, 100).await?;
+            let items = data["items"].as_array().cloned().unwrap_or_default();
+            let latest = data["latest_seq"].as_u64().unwrap_or(after);
+            let mut page_max = after;
+            for item in &items {
+                let Some(message) = ChatMessageInfo::from_server(item) else {
+                    continue;
+                };
+                let is_new = !self.storage().has_chat_message(&message.msg_id)?;
+                page_max = page_max.max(message.seq);
+                self.storage().upsert_chat_message(&message)?;
+                if is_new {
+                    applied += 1;
+                    self.emit(CoreEvent::ChatMessageReceived {
+                        message,
+                        is_realtime: false,
+                    });
+                }
+            }
+            let next = latest.max(page_max);
+            if next > after {
+                self.storage().set_chat_last_seq(next)?;
+            }
+            if !data["has_more"].as_bool().unwrap_or(false) || items.is_empty() {
+                break;
+            }
+        }
+        Ok(applied)
+    }
+
+    /// 发送文本/链接/普通消息；本地先落发送中记录，失败保留可重试。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_chat_message(
+        &self,
+        conversation_id: &str,
+        to_device_id: &str,
+        kind: &str,
+        content: &str,
+        url: Option<&str>,
+        title: Option<&str>,
+        open_action: bool,
+    ) -> Result<ChatMessageInfo, CoreError> {
+        if content.trim().is_empty() {
+            return Err(CoreError::InvalidArgument("消息内容不能为空".into()));
+        }
+        if !matches!(kind, "text" | "link" | "image" | "file") {
+            return Err(CoreError::InvalidArgument("不支持的消息类型".into()));
+        }
+        let identity = self.identity.read().await.clone();
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let now = crypto::now_ms();
+        let mut local = ChatMessageInfo {
+            msg_id: msg_id.clone(),
+            seq: 0,
+            conversation_id: conversation_id.to_string(),
+            from_device_id: identity.device_id.clone(),
+            to_device_id: to_device_id.to_string(),
+            kind: kind.to_string(),
+            content: content.to_string(),
+            url: url.map(str::to_string),
+            title: title.map(str::to_string),
+            open_action,
+            task_id: None,
+            meta_json: "{}".into(),
+            local_path: None,
+            download_status: "none".into(),
+            status: "sending".into(),
+            auto_opened: false,
+            created_at: now,
+            read: true,
+            error_message: None,
+        };
+        self.storage().upsert_chat_message(&local)?;
+        match self
+            .api
+            .send_message(
+                &msg_id,
+                conversation_id,
+                to_device_id,
+                kind,
+                content,
+                url,
+                title,
+                open_action,
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(data) => {
+                local.seq = data["seq"].as_u64().unwrap_or(0);
+                local.created_at = data["created_at"].as_i64().unwrap_or(now);
+                local.status = "sent".into();
+                self.storage().upsert_chat_message(&local)?;
+                self.storage().set_chat_last_seq(local.seq)?;
+                self.emit(CoreEvent::ChatMessageReceived {
+                    message: local.clone(),
+                    is_realtime: false,
+                });
+                Ok(local)
+            }
+            Err(error) => {
+                local.status = "failed".into();
+                local.error_message = Some(error.to_string());
+                self.storage().upsert_chat_message(&local)?;
+                self.emit(CoreEvent::ChatMessageReceived {
+                    message: local,
+                    is_realtime: false,
+                });
+                Err(error)
+            }
+        }
+    }
+
+    /// 上传并发送图片/文件消息；消息在附件上传完成后自动写入。
+    pub async fn send_chat_attachment(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        to_device_id: &str,
+        local_path: &str,
+        ttl_hours: Option<u32>,
+        cleanup_source: bool,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        let identity = self.identity.read().await;
+        if identity.status != "active" {
+            return Err(CoreError::InvalidArgument("设备未注册或已吊销".into()));
+        }
+        drop(identity);
+        self.transfers
+            .set_conversation_id(Some(conversation_id.to_string()));
+        if to_device_id == "*" {
+            let ttl = ttl_hours.unwrap_or(24);
+            self.transfers
+                .send_broadcast_file(ttl, local_path, cleanup_source)
+                .await
+        } else {
+            let task = self
+                .transfers
+                .send_file(to_device_id, local_path, cleanup_source)
+                .await?;
+            // 1v1 附件完成后补一条聊天消息；file_offer 仍负责接收端自动接收。
+            let core = Arc::clone(self);
+            let conversation = conversation_id.to_string();
+            let to = to_device_id.to_string();
+            let task_id = task.task_id.clone();
+            tokio::spawn(async move {
+                let started = Instant::now();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let Some(current) = core.transfers.get(&task_id).ok().flatten() else {
+                        break;
+                    };
+                    if current.status == "done" {
+                        if let Err(error) = core
+                            .send_attachment_message(&conversation, &to, &current)
+                            .await
+                        {
+                            tracing::warn!(%error, "1v1 附件消息写入失败");
+                        }
+                        break;
+                    }
+                    if matches!(current.status.as_str(), "failed" | "canceled" | "cancelled") {
+                        break;
+                    }
+                    if started.elapsed() > Duration::from_secs(6 * 60 * 60) {
+                        break;
+                    }
+                }
+            });
+            Ok(task)
+        }
+    }
+
+    async fn send_attachment_message(
+        &self,
+        conversation_id: &str,
+        to_device_id: &str,
+        task: &TransferTaskInfo,
+    ) -> Result<ChatMessageInfo, CoreError> {
+        let identity = self.identity.read().await.clone();
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let now = crypto::now_ms();
+        let meta_json = json!({
+            "file_size": task.file_size,
+            "file_sha256": task.file_sha256,
+        })
+        .to_string();
+        let mut local = ChatMessageInfo {
+            msg_id: msg_id.clone(),
+            seq: 0,
+            conversation_id: conversation_id.to_string(),
+            from_device_id: identity.device_id.clone(),
+            to_device_id: to_device_id.to_string(),
+            kind: "file".into(),
+            content: task.file_name.clone(),
+            url: None,
+            title: Some(task.file_name.clone()),
+            open_action: false,
+            task_id: Some(task.task_id.clone()),
+            meta_json: meta_json.clone(),
+            local_path: Some(task.local_path.clone()),
+            download_status: "none".into(),
+            status: "sending".into(),
+            auto_opened: false,
+            created_at: now,
+            read: true,
+            error_message: None,
+        };
+        self.storage().upsert_chat_message(&local)?;
+        let data = self
+            .api
+            .send_message(
+                &msg_id,
+                conversation_id,
+                to_device_id,
+                "file",
+                &task.file_name,
+                None,
+                Some(&task.file_name),
+                false,
+                Some(&task.task_id),
+                serde_json::from_str(&local.meta_json).ok(),
+            )
+            .await?;
+        local.seq = data["seq"].as_u64().unwrap_or(0);
+        local.created_at = data["created_at"].as_i64().unwrap_or(now);
+        local.status = "sent".into();
+        self.storage().upsert_chat_message(&local)?;
+        self.storage().set_chat_last_seq(local.seq)?;
+        self.emit(CoreEvent::ChatMessageReceived {
+            message: local.clone(),
+            is_realtime: false,
+        });
+        Ok(local)
+    }
+
+    /// 下载聊天附件：把消息里的 COS 任务映射成本地接收任务并复用下载引擎。
+    pub async fn download_chat_attachment(
+        self: &Arc<Self>,
+        msg_id: &str,
+        save_dir: &str,
+    ) -> Result<ChatMessageInfo, CoreError> {
+        let message = self
+            .storage()
+            .get_chat_message(msg_id)?
+            .ok_or_else(|| CoreError::InvalidArgument("消息不存在".into()))?;
+        let task_id = message
+            .task_id
+            .clone()
+            .ok_or_else(|| CoreError::InvalidArgument("该消息没有附件".into()))?;
+        if message.download_status == "done" {
+            return Ok(message);
+        }
+        if message.download_status == "downloading" {
+            return Ok(message);
+        }
+        let info = match self.api.transfer_download_info(&task_id).await {
+            Ok(info) => info,
+            Err(error) => {
+                let status = if error.to_string().contains("TASK_EXPIRED") {
+                    "expired"
+                } else {
+                    "failed"
+                };
+                self.storage().update_chat_attachment(
+                    msg_id,
+                    status,
+                    None,
+                    Some(&error.to_string()),
+                )?;
+                self.emit(CoreEvent::ChatAttachmentStateChanged {
+                    msg_id: msg_id.to_string(),
+                    download_status: status.into(),
+                    local_path: None,
+                    error_message: Some(error.to_string()),
+                });
+                return Err(error);
+            }
+        };
+        if !self.storage().get_transfer_task(&task_id)?.is_some() {
+            let total_chunks =
+                info.file_size
+                    .div_ceil(crate::transfer::DOWNLOAD_CHUNK_SIZE) as u32;
+            let now = crypto::now_ms();
+            let task = TransferTaskInfo {
+                task_id: task_id.clone(),
+                direction: "recv".into(),
+                peer_device_id: message.from_device_id.clone(),
+                transport: "cos".into(),
+                file_name: message
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| message.content.clone()),
+                local_path: String::new(),
+                temp_path: None,
+                cleanup_source: 0,
+                file_size: info.file_size,
+                file_sha256: info.file_sha256.clone(),
+                upload_mode: "single".into(),
+                chunk_size: crate::transfer::DOWNLOAD_CHUNK_SIZE,
+                total_chunks,
+                done_bytes: 0,
+                status: "ready".into(),
+                error_message: None,
+                created_at: now,
+                updated_at: now,
+            };
+            self.storage().upsert_transfer_task(&task)?;
+            self.storage().ensure_transfer_chunks(
+                &task_id,
+                task.chunk_size,
+                task.total_chunks,
+                task.file_size,
+            )?;
+        }
+        self.storage()
+            .update_chat_attachment(msg_id, "downloading", None, None)?;
+        self.emit(CoreEvent::ChatAttachmentStateChanged {
+            msg_id: msg_id.to_string(),
+            download_status: "downloading".into(),
+            local_path: None,
+            error_message: None,
+        });
+        match self.transfers.accept_file(&task_id, save_dir).await {
+            Ok(_) => {
+                let core = Arc::clone(self);
+                let id = msg_id.to_string();
+                let task = task_id.clone();
+                tokio::spawn(async move { core.watch_chat_attachment(id, task).await });
+                Ok(self.storage().get_chat_message(msg_id)?.unwrap_or(message))
+            }
+            Err(error) => {
+                self.storage().update_chat_attachment(
+                    msg_id,
+                    "failed",
+                    None,
+                    Some(&error.to_string()),
+                )?;
+                self.emit(CoreEvent::ChatAttachmentStateChanged {
+                    msg_id: msg_id.to_string(),
+                    download_status: "failed".into(),
+                    local_path: None,
+                    error_message: Some(error.to_string()),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    async fn watch_chat_attachment(self: Arc<Self>, msg_id: String, task_id: String) {
+        let started = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let Some(task) = self.transfers.get(&task_id).ok().flatten() else {
+                break;
+            };
+            self.emit(CoreEvent::ChatAttachmentProgress {
+                msg_id: msg_id.clone(),
+                done_bytes: task.done_bytes,
+                total_bytes: task.file_size,
+            });
+            match task.status.as_str() {
+                "done" => {
+                    let path = task.local_path.clone();
+                    let _ =
+                        self.storage()
+                            .update_chat_attachment(&msg_id, "done", Some(&path), None);
+                    self.emit(CoreEvent::ChatAttachmentStateChanged {
+                        msg_id,
+                        download_status: "done".into(),
+                        local_path: Some(path),
+                        error_message: None,
+                    });
+                    break;
+                }
+                "failed" | "canceled" | "cancelled" | "expired" => {
+                    let status = if task.status == "expired" {
+                        "expired"
+                    } else {
+                        "failed"
+                    };
+                    let _ = self.storage().update_chat_attachment(
+                        &msg_id,
+                        status,
+                        None,
+                        task.error_message.as_deref(),
+                    );
+                    self.emit(CoreEvent::ChatAttachmentStateChanged {
+                        msg_id,
+                        download_status: status.into(),
+                        local_path: None,
+                        error_message: task.error_message,
+                    });
+                    break;
+                }
+                _ => {}
+            }
+            if started.elapsed() > Duration::from_secs(6 * 60 * 60) {
+                let _ = self.storage().update_chat_attachment(
+                    &msg_id,
+                    "failed",
+                    None,
+                    Some("下载超时"),
+                );
+                break;
+            }
+        }
+    }
+
+    pub fn list_chat_messages(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        before_seq: u64,
+    ) -> Result<Vec<ChatMessageInfo>, CoreError> {
+        Ok(self
+            .storage()
+            .list_chat_messages(conversation_id, limit, before_seq)?)
+    }
+
+    pub async fn list_chat_conversations(&self) -> Result<Vec<ChatConversationInfo>, CoreError> {
+        let identity = self.identity.read().await.clone();
+        let peers = self.storage().list_peers()?;
+        let name_of = |device_id: &str| -> String {
+            peers
+                .iter()
+                .find(|peer| peer.device_id == device_id)
+                .map(|peer| peer.name.clone())
+                .unwrap_or_else(|| device_id.to_string())
+        };
+        let rows = self
+            .storage()
+            .list_chat_conversations(&identity.device_id)?;
+        let mut conversations = Vec::new();
+        let mut has_group = false;
+        for (conversation_id, latest, unread) in rows {
+            let is_group = conversation_id == format!("group:{}", identity.group_id);
+            let peer_device_id = if is_group {
+                "*".to_string()
+            } else if latest.from_device_id == identity.device_id {
+                latest.to_device_id.clone()
+            } else {
+                latest.from_device_id.clone()
+            };
+            let title = if is_group {
+                "全设备群（传输助手）".to_string()
+            } else {
+                name_of(&peer_device_id)
+            };
+            if is_group {
+                has_group = true;
+            }
+            conversations.push(ChatConversationInfo {
+                conversation_id,
+                is_group,
+                peer_device_id,
+                title,
+                unread_count: unread,
+                updated_at: latest.created_at,
+                last_message: Some(latest),
+            });
+        }
+        if !has_group && identity.status == "active" && !identity.group_id.is_empty() {
+            conversations.insert(
+                0,
+                ChatConversationInfo {
+                    conversation_id: format!("group:{}", identity.group_id),
+                    is_group: true,
+                    peer_device_id: "*".into(),
+                    title: "全设备群（传输助手）".into(),
+                    unread_count: 0,
+                    last_message: None,
+                    updated_at: 0,
+                },
+            );
+        }
+        conversations.sort_by(|a, b| {
+            b.is_group
+                .cmp(&a.is_group)
+                .then(b.updated_at.cmp(&a.updated_at))
+        });
+        Ok(conversations)
+    }
+
+    pub fn mark_conversation_read(&self, conversation_id: &str) -> Result<(), CoreError> {
+        let device_id = self
+            .storage()
+            .load_identity()?
+            .map(|identity| identity.device_id)
+            .unwrap_or_default();
+        self.storage()
+            .mark_conversation_read(conversation_id, &device_id)
+    }
+
+    pub fn mark_message_auto_opened(&self, msg_id: &str) -> Result<(), CoreError> {
+        self.storage().mark_message_auto_opened(msg_id)
     }
 }

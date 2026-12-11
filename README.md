@@ -1,6 +1,6 @@
 # LanPulse
 
-Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权**、**Phase 2：COS 中转文件传输 + 三端快捷发送**、**Phase 3：局域网直连 + 桌面后台驻留**。
+Linux / Windows / Android 跨端协同工具。当前完成 **Phase 1：底座与鉴权**、**Phase 2：COS 中转文件传输 + 三端快捷发送**、**Phase 3：局域网直连 + 桌面后台驻留**，以及**消息/链接/群发扩展（P1–P6）**。
 
 ## 目录
 
@@ -87,6 +87,22 @@ cargo test --test integration_server -- --ignored --test-threads=1
 ```
 
 排障变量：`LANPULSE_DISABLE_LAN=1` 可临时关闭 LAN 直连，强制全部走 COS。
+
+## 消息、链接与群发
+
+设计与实施计划：[MESSAGING_LINK_QUICKSEND_DESIGN.md](docs/MESSAGING_LINK_QUICKSEND_DESIGN.md)、
+[MESSAGING_LINK_QUICKSEND_PLAN.md](docs/MESSAGING_LINK_QUICKSEND_PLAN.md)。
+
+- 服务端 `messages` 表 + 签名 API + WSS `chat_message`：群聊、私聊、离线补拉、幂等 `msg_id`。
+- Core 本地 `chat_messages` 缓存、未读、附件按需下载；消息事件经 FRB StreamSink 推给 Flutter。
+- Flutter 新增「消息」Tab、会话列表与聊天气泡，支持文本、链接、图片/文件、下载/打开/所在文件夹、
+  群文件保留时长与剪贴板发送；设备页点击设备进入私聊。
+- 链接仅允许 http/https，前后端双重校验；自动接收设备的实时链接可在 60 秒内自动打开，
+  历史补拉不打开；Android 通知点击直达浏览器。
+- 群发文件：`to_device_id="*"` + `ttl_hours`，上传完成后写入群消息，接收端按需从 COS 下载。
+
+本批 P4–P6 只做代码与静态检查（`server tsc`、`cargo check --all-targets`、`flutter analyze`
+均通过），集成测试、打包与三端实机矩阵由用户执行。
 
 ## Rust 核心库
 

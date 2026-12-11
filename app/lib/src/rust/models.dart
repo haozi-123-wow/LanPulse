@@ -6,6 +6,144 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+/// 会话摘要（用于消息列表）。
+class ChatConversationInfo {
+  final String conversationId;
+  final bool isGroup;
+
+  /// 1v1 对端；群为 `*`。
+  final String peerDeviceId;
+  final String title;
+  final int unreadCount;
+  final ChatMessageInfo? lastMessage;
+  final PlatformInt64 updatedAt;
+
+  const ChatConversationInfo({
+    required this.conversationId,
+    required this.isGroup,
+    required this.peerDeviceId,
+    required this.title,
+    required this.unreadCount,
+    this.lastMessage,
+    required this.updatedAt,
+  });
+
+  @override
+  int get hashCode =>
+      conversationId.hashCode ^
+      isGroup.hashCode ^
+      peerDeviceId.hashCode ^
+      title.hashCode ^
+      unreadCount.hashCode ^
+      lastMessage.hashCode ^
+      updatedAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatConversationInfo &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          isGroup == other.isGroup &&
+          peerDeviceId == other.peerDeviceId &&
+          title == other.title &&
+          unreadCount == other.unreadCount &&
+          lastMessage == other.lastMessage &&
+          updatedAt == other.updatedAt;
+}
+
+/// 一条聊天消息（服务端 messages 表 + 本地附件状态）。
+class ChatMessageInfo {
+  final String msgId;
+  final BigInt seq;
+  final String conversationId;
+  final String fromDeviceId;
+  final String toDeviceId;
+  final String kind;
+  final String content;
+  final String? url;
+  final String? title;
+  final bool openAction;
+  final String? taskId;
+  final String metaJson;
+  final String? localPath;
+  final String downloadStatus;
+  final String status;
+  final bool autoOpened;
+  final PlatformInt64 createdAt;
+  final bool read;
+  final String? errorMessage;
+
+  const ChatMessageInfo({
+    required this.msgId,
+    required this.seq,
+    required this.conversationId,
+    required this.fromDeviceId,
+    required this.toDeviceId,
+    required this.kind,
+    required this.content,
+    this.url,
+    this.title,
+    required this.openAction,
+    this.taskId,
+    required this.metaJson,
+    this.localPath,
+    required this.downloadStatus,
+    required this.status,
+    required this.autoOpened,
+    required this.createdAt,
+    required this.read,
+    this.errorMessage,
+  });
+
+  @override
+  int get hashCode =>
+      msgId.hashCode ^
+      seq.hashCode ^
+      conversationId.hashCode ^
+      fromDeviceId.hashCode ^
+      toDeviceId.hashCode ^
+      kind.hashCode ^
+      content.hashCode ^
+      url.hashCode ^
+      title.hashCode ^
+      openAction.hashCode ^
+      taskId.hashCode ^
+      metaJson.hashCode ^
+      localPath.hashCode ^
+      downloadStatus.hashCode ^
+      status.hashCode ^
+      autoOpened.hashCode ^
+      createdAt.hashCode ^
+      read.hashCode ^
+      errorMessage.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatMessageInfo &&
+          runtimeType == other.runtimeType &&
+          msgId == other.msgId &&
+          seq == other.seq &&
+          conversationId == other.conversationId &&
+          fromDeviceId == other.fromDeviceId &&
+          toDeviceId == other.toDeviceId &&
+          kind == other.kind &&
+          content == other.content &&
+          url == other.url &&
+          title == other.title &&
+          openAction == other.openAction &&
+          taskId == other.taskId &&
+          metaJson == other.metaJson &&
+          localPath == other.localPath &&
+          downloadStatus == other.downloadStatus &&
+          status == other.status &&
+          autoOpened == other.autoOpened &&
+          createdAt == other.createdAt &&
+          read == other.read &&
+          errorMessage == other.errorMessage;
+}
+
 /// `init_core` 入参。
 ///
 /// 私钥由 Flutter 从 `flutter_secure_storage` 读出后注入，**不写入 SQLite**。

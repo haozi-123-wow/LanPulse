@@ -114,7 +114,8 @@ class ShortcutInstaller {
     if (content.contains('</actions>')) {
       content = content.replaceFirst('</actions>', '$action</actions>');
     } else {
-      content += '<?xml version="1.0" encoding="UTF-8"?>\n<actions>\n$action</actions>\n';
+      content +=
+          '<?xml version="1.0" encoding="UTF-8"?>\n<actions>\n$action</actions>\n';
     }
     await file.writeAsString(content);
   }

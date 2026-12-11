@@ -85,12 +85,34 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
       throw new ApiError('FILE_TOO_LARGE');
     }
     if (!isSha256Hex(fileSha256)) badRequest('file_sha256 必须是 64 位小写 hex');
-    if (toDeviceId === device.device_id) throw new ApiError('FORBIDDEN', '不能发送给自己');
 
-    const target = await findDevice(req.server.db, toDeviceId);
-    if (!target) throw new ApiError('NOT_FOUND', '目标设备不存在');
-    if (target.group_id !== device.group_id) throw new ApiError('FORBIDDEN', '目标设备不在同组');
-    if (target.status !== 'active') throw new ApiError('FORBIDDEN', '目标设备不可用');
+    const broadcast = toDeviceId === '*';
+    if (!broadcast) {
+      if (toDeviceId === device.device_id) throw new ApiError('FORBIDDEN', '不能发送给自己');
+      const target = await findDevice(req.server.db, toDeviceId);
+      if (!target) throw new ApiError('NOT_FOUND', '目标设备不存在');
+      if (target.group_id !== device.group_id) throw new ApiError('FORBIDDEN', '目标设备不在同组');
+      if (target.status !== 'active') throw new ApiError('FORBIDDEN', '目标设备不可用');
+    }
+
+    const now = Date.now();
+    // 群发附件由上传者选择保留时长；1v1 仍使用全局任务 TTL。
+    let expiresAt = now + config.transfer.taskTtlMs;
+    if (broadcast) {
+      const rawTtl = body.ttl_hours;
+      const ttlHours = rawTtl === undefined ? 24 : rawTtl;
+      if (
+        typeof ttlHours !== 'number' ||
+        !Number.isInteger(ttlHours) ||
+        ttlHours < 1 ||
+        ttlHours > config.transfer.maxBroadcastTtlHours
+      ) {
+        badRequest(`ttl_hours 需为 1~${config.transfer.maxBroadcastTtlHours} 的整数`);
+      }
+      expiresAt = now + ttlHours * 3600 * 1000;
+    } else if (body.ttl_hours !== undefined) {
+      badRequest('只有群发（to_device_id=*）支持 ttl_hours');
+    }
 
     const chunkSize = config.transfer.chunkSize;
     if (chunkSize < 1024 * 1024 || chunkSize > 5 * 1024 * 1024 * 1024) {
@@ -103,7 +125,6 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const taskId = randomUUID();
-    const now = Date.now();
     const safeName = safeFileName(fileName);
     const cosKey = `relay/${device.group_id}/${taskId}/${safeName}`;
 
@@ -124,7 +145,7 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
           chunkSize,
           totalParts,
           now,
-          expiresAt: now + config.transfer.taskTtlMs,
+          expiresAt,
         });
         return reply.code(201).send({
           ok: true,
@@ -133,7 +154,7 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
             upload_mode: 'multipart',
             chunk_size: chunkSize,
             total_parts: totalParts,
-            expires_at: now + config.transfer.taskTtlMs,
+            expires_at: expiresAt,
           },
         });
       }
@@ -153,7 +174,7 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
         chunkSize: null,
         totalParts: null,
         now,
-        expiresAt: now + config.transfer.taskTtlMs,
+        expiresAt,
       });
       return reply.code(201).send({
         ok: true,
@@ -252,18 +273,22 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
     }
 
     await updateTaskStatus(req.server.db, taskId, 'ready');
-    notifyPeer(req, task, task.to_device_id, {
-      type: 'file_offer',
-      payload: {
-        task_id: task.task_id,
-        from_device_id: task.from_device_id,
-        file_name: task.file_name,
-        file_size: Number(task.file_size),
-        file_sha256: task.file_sha256,
-        transport: 'cos',
-        expires_at: Number(task.expires_at),
-      },
-    });
+    // 群发任务不在这里逐台 file_offer：发送方随后 POST /messages 落库，
+    // 由消息系统统一实时推送/离线补拉，避免重复通知。
+    if (task.to_device_id !== '*') {
+      notifyPeer(req, task, task.to_device_id, {
+        type: 'file_offer',
+        payload: {
+          task_id: task.task_id,
+          from_device_id: task.from_device_id,
+          file_name: task.file_name,
+          file_size: Number(task.file_size),
+          file_sha256: task.file_sha256,
+          transport: 'cos',
+          expires_at: Number(task.expires_at),
+        },
+      });
+    }
     return reply.send({ ok: true, data: { task_id: taskId, status: 'ready' } });
   });
 
@@ -288,19 +313,21 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
       throw wrapCosError(err);
     }
     await updateTaskStatus(req.server.db, taskId, 'aborted');
-    notifyPeer(
-      req,
-      task,
-      device.device_id === task.from_device_id ? task.to_device_id : task.from_device_id,
-      {
-      type: 'file_cancel',
-      payload: {
-        task_id: taskId,
-        by_device_id: device.device_id,
-        reason: 'user_canceled',
-      },
-    },
-    );
+    if (task.to_device_id !== '*') {
+      notifyPeer(
+        req,
+        task,
+        device.device_id === task.from_device_id ? task.to_device_id : task.from_device_id,
+        {
+          type: 'file_cancel',
+          payload: {
+            task_id: taskId,
+            by_device_id: device.device_id,
+            reason: 'user_canceled',
+          },
+        },
+      );
+    }
     return reply.send({ ok: true, data: { task_id: taskId, status: 'aborted' } });
   });
 
@@ -330,12 +357,14 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
   app.get('/cos/download/:task_id', auth, async (req, reply) => {
     const { task_id: taskId } = req.params as { task_id: string };
     const { task, device } = await loadTaskFor(req, taskId);
-    if (device.device_id !== task.to_device_id) throw new ApiError('FORBIDDEN');
+    const broadcast = task.to_device_id === '*';
+    if (!broadcast && device.device_id !== task.to_device_id) throw new ApiError('FORBIDDEN');
+    if (broadcast && device.status !== 'active') throw new ApiError('FORBIDDEN');
     assertNotExpired(task, Date.now());
     if (task.status !== 'ready') throw new ApiError('INVALID_TASK_STATE');
     try {
       const presigned = await provider.presignGet(task.cos_key, config.transfer.signExpiresSec);
-      if (!acceptedNotified.has(taskId)) {
+      if (!broadcast && !acceptedNotified.has(taskId)) {
         acceptedNotified.add(taskId);
         req.server.hub.notifyDevice(task.from_device_id, 'file_accepted', {
           task_id: taskId,
@@ -360,6 +389,16 @@ export const transferRoutes: FastifyPluginAsync = async (app) => {
   app.delete('/cos/tasks/:task_id', auth, async (req, reply) => {
     const { task_id: taskId } = req.params as { task_id: string };
     const { task, device } = await loadTaskFor(req, taskId);
+    if (task.to_device_id === '*') {
+      // 群发对象要被多台设备下载：单台确认完成不能删 COS 对象，
+      // 由过期清理统一释放；这里只做幂等 ack。
+      assertNotExpired(task, Date.now());
+      if (task.status !== 'ready') throw new ApiError('INVALID_TASK_STATE');
+      return reply.send({
+        ok: true,
+        data: { task_id: taskId, status: 'ready', shared: true },
+      });
+    }
     if (device.device_id !== task.to_device_id) throw new ApiError('FORBIDDEN');
     if (task.status === 'completed') {
       return reply.send({ ok: true, data: { task_id: taskId, status: 'completed' } });

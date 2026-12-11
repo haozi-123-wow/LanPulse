@@ -1,0 +1,431 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app_state.dart';
+import '../file_picker_service.dart';
+import '../link_actions.dart';
+import '../models.dart';
+
+/// 会话详情：文本/链接/图片/文件气泡、附件、链接打开与发送输入栏。
+class ChatPage extends StatefulWidget {
+  const ChatPage({
+    super.key,
+    required this.state,
+    required this.conversationId,
+    required this.title,
+  });
+
+  final AppState state;
+  final String conversationId;
+  final String title;
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  int _lastCount = 0;
+
+  bool get _isGroup => widget.conversationId.startsWith('group:');
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_onChanged);
+    widget.state.openChat(widget.conversationId);
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onChanged);
+    widget.state.closeChat();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final count = widget.state.messagesFor(widget.conversationId).length;
+    if (count > _lastCount &&
+        widget.state.activeConversationId == widget.conversationId) {
+      _lastCount = count;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        }
+      });
+      widget.state.markConversationRead(widget.conversationId);
+    }
+    setState(() {});
+  }
+
+  Future<void> _send() async {
+    final text = _input.text;
+    if (text.trim().isEmpty) return;
+    _input.clear();
+    await widget.state.sendChatText(widget.conversationId, text);
+  }
+
+  Future<void> _pickAndSend() async {
+    try {
+      final paths = await FilePickerService.pickFiles(allowMultiple: true);
+      for (final path in paths) {
+        await widget.state.sendChatAttachmentMessage(
+          widget.conversationId,
+          path,
+          ttlHours:
+              _isGroup ? widget.state.settings.defaultBroadcastTtlHours : null,
+        );
+      }
+    } on FilePickerUnavailable catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('$error')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('选择文件失败：$error')));
+    }
+  }
+
+  Future<void> _sendClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim();
+    if (text == null || text.isEmpty) return;
+    await widget.state.sendChatText(widget.conversationId, text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final messages = state.messagesFor(widget.conversationId);
+    _lastCount = messages.length;
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.title),
+            if (_isGroup)
+              Text(
+                '群发文件保留 ${state.settings.defaultBroadcastTtlHours} 小时',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+          ],
+        ),
+        actions: [
+          if (_isGroup)
+            PopupMenuButton<int>(
+              tooltip: '群发文件保留时长',
+              icon: const Icon(Icons.timer_outlined),
+              onSelected: (hours) => state.setBroadcastTtlHours(hours),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 24, child: Text('保留 24 小时')),
+                PopupMenuItem(value: 168, child: Text('保留 7 天')),
+                PopupMenuItem(value: 720, child: Text('保留 30 天')),
+              ],
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: messages.isEmpty
+                ? const Center(child: Text('还没有消息'))
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    itemCount: messages.length,
+                    itemBuilder: (context, index) {
+                      final message = messages[index];
+                      return _MessageBubble(
+                        state: state,
+                        message: message,
+                        mine: message.isMine(state.identity?.deviceId ?? ''),
+                        conversationTitle: widget.title,
+                      );
+                    },
+                  ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: '发送文件',
+                    onPressed: _pickAndSend,
+                    icon: const Icon(Icons.attach_file),
+                  ),
+                  IconButton(
+                    tooltip: '发送剪贴板',
+                    onPressed: _sendClipboard,
+                    icon: const Icon(Icons.content_paste),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.newline,
+                      decoration: const InputDecoration(
+                        hintText: '输入消息或链接…',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filled(
+                    tooltip: '发送',
+                    onPressed: _send,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({
+    required this.state,
+    required this.message,
+    required this.mine,
+    required this.conversationTitle,
+  });
+
+  final AppState state;
+  final AppMessage message;
+  final bool mine;
+  final String conversationTitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final progress = state.attachmentProgress[message.msgId];
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.all(10),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.78,
+        ),
+        decoration: BoxDecoration(
+          color:
+              mine ? colors.primaryContainer : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment:
+              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            if (!mine)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  conversationTitle,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            _content(context, progress),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _formatTime(message.createdAt),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+                if (message.status == 'sending')
+                  const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: SizedBox(
+                      width: 10,
+                      height: 10,
+                      child: CircularProgressIndicator(strokeWidth: 1.5),
+                    ),
+                  ),
+                if (message.status == 'failed')
+                  const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child:
+                        Icon(Icons.error_outline, size: 14, color: Colors.red),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context, double? progress) {
+    switch (message.kind) {
+      case 'link':
+        return _linkCard(context);
+      case 'image':
+      case 'file':
+        return _attachmentCard(context, progress);
+      default:
+        return SelectableText(message.content);
+    }
+  }
+
+  Widget _linkCard(BuildContext context) {
+    final safe = LinkActions.validateSafeUrl(message.url);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.link, size: 18),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                message.title ?? message.content,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          message.url ?? message.content,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed:
+                  safe == null ? null : () => state.openChatLink(message),
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: Text(safe == null ? '不安全链接' : '打开'),
+            ),
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: message.url ?? ''));
+              },
+              child: const Text('复制链接'),
+            ),
+            if (message.autoOpened)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('已自动打开', style: TextStyle(fontSize: 11)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _attachmentCard(BuildContext context, double? progress) {
+    final downloaded = message.downloaded;
+    final path = message.localPath;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              message.isImage ? Icons.image_outlined : Icons.insert_drive_file,
+              size: 22,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                message.title ?? message.content,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        if (downloaded && message.isImage && path != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Image.file(
+              File(path),
+              width: 220,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => const Text('图片无法预览'),
+            ),
+          ),
+        const SizedBox(height: 6),
+        if (!downloaded)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => state.downloadChatAttachmentMessage(message),
+                icon: const Icon(Icons.download, size: 16),
+                label: Text(
+                  message.downloadStatus == 'expired'
+                      ? '已过期'
+                      : message.downloadStatus == 'failed'
+                          ? '重试下载'
+                          : '下载',
+                ),
+              ),
+              if (progress != null && message.downloadStatus == 'downloading')
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: SizedBox(
+                    width: 80,
+                    child: LinearProgressIndicator(value: progress),
+                  ),
+                ),
+            ],
+          )
+        else
+          Wrap(
+            spacing: 6,
+            children: [
+              TextButton.icon(
+                onPressed: () => state.openChatMessageFile(message),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('打开'),
+              ),
+              TextButton.icon(
+                onPressed: () => state.revealChatMessageFile(message),
+                icon: const Icon(Icons.folder_open, size: 16),
+                label: const Text('所在文件夹'),
+              ),
+            ],
+          ),
+        if (message.errorMessage != null)
+          Text(
+            message.errorMessage!,
+            style: TextStyle(
+                color: Theme.of(context).colorScheme.error, fontSize: 11),
+          ),
+      ],
+    );
+  }
+
+  String _formatTime(int ms) {
+    final at = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  }
+}

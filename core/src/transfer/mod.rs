@@ -16,7 +16,7 @@ use crate::crypto;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
 use crate::http_client::ApiClient;
-use crate::models::TransferTaskInfo;
+use crate::models::{ChatMessageInfo, TransferTaskInfo};
 use crate::storage::Storage;
 
 /// 本地分片大小（下载固定 8MB，与服务端默认值对齐）
@@ -120,10 +120,15 @@ pub struct TransferManager {
     pub(crate) storage: Arc<StdMutex<Storage>>,
     pub(crate) events: broadcast::Sender<CoreEvent>,
     pub(crate) controls: StdMutex<HashMap<String, Arc<TaskControl>>>,
+    /// 本机 device_id，用于构造本地聊天消息。
+    device_id: String,
+    /// 附件上传完成后写入消息的会话（发送附件前由 Core 注入）。
+    conversation_id: StdMutex<Option<String>>,
 }
 
 impl TransferManager {
     pub fn new(
+        device_id: String,
         api: Arc<ApiClient>,
         storage: Arc<StdMutex<Storage>>,
         events: broadcast::Sender<CoreEvent>,
@@ -132,8 +137,24 @@ impl TransferManager {
             api,
             storage,
             events,
+            device_id,
             controls: StdMutex::new(HashMap::new()),
+            conversation_id: StdMutex::new(None),
         }
+    }
+
+    pub fn set_conversation_id(&self, conversation_id: Option<String>) {
+        *self
+            .conversation_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = conversation_id;
+    }
+
+    fn conversation_id(&self) -> Option<String> {
+        self.conversation_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn storage(&self) -> std::sync::MutexGuard<'_, Storage> {
@@ -225,6 +246,92 @@ impl TransferManager {
             .remove(task_id);
     }
 
+    /// 附件上传完成后写入聊天消息（群发 to='*'，私聊 to=对端）。
+    ///
+    /// 1v1 任务还会收到服务端 `file_offer`；消息只是聊天记录，不重复触发下载。
+    async fn post_upload_message(&self, task: &TransferTaskInfo) {
+        let Some(conversation) = self.conversation_id() else {
+            tracing::warn!(task_id = %task.task_id, "附件完成，但缺少会话，未写消息");
+            return;
+        };
+        let to_device = task.peer_device_id.clone();
+        let kind = if is_image_name(&task.file_name) {
+            "image"
+        } else {
+            "file"
+        };
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let now = crypto::now_ms();
+        let mut local = ChatMessageInfo {
+            msg_id: msg_id.clone(),
+            seq: 0,
+            conversation_id: conversation.clone(),
+            from_device_id: self.device_id.clone(),
+            to_device_id: to_device.clone(),
+            kind: kind.into(),
+            content: task.file_name.clone(),
+            url: None,
+            title: Some(task.file_name.clone()),
+            open_action: false,
+            task_id: Some(task.task_id.clone()),
+            meta_json: serde_json::json!({
+                "file_size": task.file_size,
+                "file_sha256": task.file_sha256,
+            })
+            .to_string(),
+            local_path: Some(task.local_path.clone()),
+            download_status: "none".into(),
+            status: "sending".into(),
+            auto_opened: false,
+            created_at: now,
+            read: true,
+            error_message: None,
+        };
+        let _ = self.storage().upsert_chat_message(&local);
+        let meta = serde_json::from_str(&local.meta_json).ok();
+        match self
+            .api
+            .send_message(
+                &msg_id,
+                &conversation,
+                &to_device,
+                kind,
+                &task.file_name,
+                None,
+                Some(&task.file_name),
+                false,
+                Some(&task.task_id),
+                meta,
+            )
+            .await
+        {
+            Ok(data) => {
+                local.seq = data.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+                local.created_at = data
+                    .get("created_at")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(now);
+                local.status = "sent".into();
+                let _ = self.storage().upsert_chat_message(&local);
+                let _ = self.storage().set_chat_last_seq(local.seq);
+                let _ = self.events.send(CoreEvent::ChatMessageReceived {
+                    message: local,
+                    is_realtime: false,
+                });
+            }
+            Err(error) => {
+                local.status = "failed".into();
+                local.error_message = Some(error.to_string());
+                let _ = self.storage().upsert_chat_message(&local);
+                let _ = self.events.send(CoreEvent::ChatMessageReceived {
+                    message: local,
+                    is_realtime: false,
+                });
+                tracing::warn!(%error, task_id = %task.task_id, "附件消息写入失败");
+            }
+        }
+    }
+
     pub(crate) fn cleanup_source(&self, task: &TransferTaskInfo) {
         if task.cleanup_source == 1 && task.direction == "send" && !task.local_path.is_empty() {
             if let Err(error) = std::fs::remove_file(&task.local_path) {
@@ -237,6 +344,28 @@ impl TransferManager {
     pub async fn send_file(
         self: &Arc<Self>,
         to_device_id: &str,
+        local_path: &str,
+        cleanup_source: bool,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        self.send_file_inner(to_device_id, None, local_path, cleanup_source)
+            .await
+    }
+
+    /// 群发附件：上传到 to="*" 的任务，完成后再写一条消息通知全组。
+    pub async fn send_broadcast_file(
+        self: &Arc<Self>,
+        ttl_hours: u32,
+        local_path: &str,
+        cleanup_source: bool,
+    ) -> Result<TransferTaskInfo, CoreError> {
+        self.send_file_inner("*", Some(ttl_hours), local_path, cleanup_source)
+            .await
+    }
+
+    async fn send_file_inner(
+        self: &Arc<Self>,
+        to_device_id: &str,
+        ttl_hours: Option<u32>,
         local_path: &str,
         cleanup_source: bool,
     ) -> Result<TransferTaskInfo, CoreError> {
@@ -263,7 +392,7 @@ impl TransferManager {
 
         let init = self
             .api
-            .transfer_init(to_device_id, &file_name, file_size, &file_sha256)
+            .transfer_init(to_device_id, &file_name, file_size, &file_sha256, ttl_hours)
             .await?;
         let now = crypto::now_ms();
         let task = TransferTaskInfo {
@@ -643,4 +772,11 @@ mod tests {
             .expect("等待任务 panic");
         assert!(cancelled, "唤醒后应看到取消标记");
     }
+}
+
+fn is_image_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }

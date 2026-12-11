@@ -133,7 +133,8 @@ class _LoginPageState extends State<LoginPage> {
                   if (state.lastError != null)
                     Text(
                       state.lastError!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      style:
+                          TextStyle(color: Theme.of(context).colorScheme.error),
                     ),
                 ],
               ),

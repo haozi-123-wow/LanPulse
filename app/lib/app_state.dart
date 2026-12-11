@@ -10,7 +10,9 @@ import 'package:path_provider/path_provider.dart';
 
 import 'auto_start_service.dart';
 import 'core_api.dart';
+import 'file_actions.dart';
 import 'file_picker_service.dart';
+import 'link_actions.dart';
 import 'models.dart';
 import 'notification_service.dart';
 import 'secure_store.dart';
@@ -24,6 +26,17 @@ class AppState extends ChangeNotifier {
   List<AppPeer> peers = const [];
   Map<String, AppRoute> routes = const {};
   List<AppTransfer> transfers = const [];
+
+  /// 会话 id -> 本地消息（按 seq/时间升序）。
+  final Map<String, List<AppMessage>> _messages = <String, List<AppMessage>>{};
+  List<AppConversation> conversations = const [];
+
+  /// 附件下载进度：msg_id -> 0..1。
+  final Map<String, double> attachmentProgress = <String, double>{};
+
+  /// 当前打开的会话（用于未读与通知抑制）。
+  String? activeConversationId;
+
   final Set<String> _online = <String>{};
 
   /// 系统分享/右键菜单带入、尚未选择目标设备的文件。
@@ -385,7 +398,8 @@ class AppState extends ChangeNotifier {
               .map((item) => AppPeer.fromRosterJson(
                     Map<String, dynamic>.from(item),
                   ))
-              .map((peer) => peer.copyWith(online: _online.contains(peer.deviceId)))
+              .map((peer) =>
+                  peer.copyWith(online: _online.contains(peer.deviceId)))
               .toList(growable: false);
         }
         final version = event['roster_version'];
@@ -452,9 +466,7 @@ class AppState extends ChangeNotifier {
                   : task)
               .toList(growable: false);
           final task = _findTransfer(taskId);
-          if (task != null &&
-              task.incoming &&
-              _downloadStarted.add(taskId)) {
+          if (task != null && task.incoming && _downloadStarted.add(taskId)) {
             _notify('正在接收', task.fileName);
           }
         }
@@ -499,6 +511,59 @@ class AppState extends ChangeNotifier {
               }
             }
           }
+        }
+        break;
+      case 'chat_message_received':
+        final raw = event['message'];
+        if (raw is Map) {
+          final message = AppMessage.fromJson(Map<String, dynamic>.from(raw));
+          final realtime = event['is_realtime'] as bool? ?? false;
+          _upsertMessage(message);
+          unawaited(refreshChatConversations());
+          if (realtime && message.fromDeviceId != identity?.deviceId) {
+            unawaited(_maybeAutoOpenLink(message));
+            if (activeConversationId != message.conversationId &&
+                settings.notificationsEnabled) {
+              final safeLink = LinkActions.validateSafeUrl(message.url);
+              if (message.kind == 'link' && safeLink != null) {
+                unawaited(NotificationService.showLink(
+                  '新链接 · ${_peerName(message.fromDeviceId)}',
+                  _messagePreview(message),
+                  safeLink,
+                ));
+              } else {
+                _notify('新消息', _messagePreview(message));
+              }
+            }
+          }
+        }
+        break;
+      case 'chat_attachment_progress':
+        final msgId = event['msg_id'] as String?;
+        final done = (event['done_bytes'] as num?)?.toInt() ?? 0;
+        final total = (event['total_bytes'] as num?)?.toInt() ?? 0;
+        if (msgId != null && total > 0) {
+          attachmentProgress[msgId] = (done / total).clamp(0.0, 1.0);
+        }
+        break;
+      case 'chat_attachment_state_changed':
+        final msgId = event['msg_id'] as String?;
+        if (msgId == null) break;
+        final status = event['download_status'] as String? ?? 'failed';
+        final path = event['local_path'] as String?;
+        _updateMessage(
+          msgId,
+          (message) => message.copyWith(
+            downloadStatus: status,
+            localPath: path,
+            errorMessage: event['error_message'] as String?,
+          ),
+        );
+        if (status != 'downloading') {
+          attachmentProgress.remove(msgId);
+        }
+        if (status == 'done' && settings.notificationsEnabled) {
+          _notify('附件已下载', path ?? '聊天附件');
         }
         break;
       case 'peer_message_received':
@@ -570,6 +635,77 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// 当前默认发送目标；无效（未设置/已吊销）时返回 null。
+  ///
+  /// 具体设备要求仍在名册且 active；`__group__` 是本机已注册时的群发哨兵。
+  static const String groupTarget = '__group__';
+
+  String? resolveDefaultSendTarget() {
+    final id = settings.defaultSendDeviceId;
+    if (id == null || id.isEmpty) return null;
+    if (id == groupTarget) {
+      return identity?.isActive == true ? groupTarget : null;
+    }
+    for (final peer in peers) {
+      if (peer.deviceId == id && peer.isActive) return id;
+    }
+    return null;
+  }
+
+  String? defaultSendTargetName() {
+    final id = resolveDefaultSendTarget();
+    if (id == null) return null;
+    if (id == groupTarget) return '全部设备（群发）';
+    for (final peer in peers) {
+      if (peer.deviceId == id) return peer.name;
+    }
+    return id;
+  }
+
+  /// 外部入口（右键/系统分享）尝试按默认目标直接发送。
+  ///
+  /// 返回 true 表示已进入发送流程；false 表示调用方应回退到手动选择界面。
+  Future<bool> tryDirectSendFiles(
+    List<String> paths, {
+    bool cleanupSource = false,
+  }) async {
+    if (!settings.quickSendToDefaultDirectly) return false;
+    final target = resolveDefaultSendTarget();
+    if (target == null) return false;
+    final created = await sendFiles(
+      paths,
+      target,
+      cleanupSource: cleanupSource,
+      notify: false,
+    );
+    if (created.isNotEmpty) {
+      final name = defaultSendTargetName() ?? target;
+      var online = false;
+      for (final peer in peers) {
+        if (peer.deviceId == target) {
+          online = peer.online;
+          break;
+        }
+      }
+      final suffix = target == groupTarget
+          ? '（群发到同组全部设备）'
+          : (online ? '' : '（对端离线，将走云端中转）');
+      _notify('已开始发送', '${created.length} 个文件 → $name$suffix');
+    }
+    return created.isNotEmpty;
+  }
+
+  Future<void> setBroadcastTtlHours(int hours) async {
+    final next = hours < 1 ? 1 : (hours > 720 ? 720 : hours);
+    await updateSettings(settings.copyWith(defaultBroadcastTtlHours: next));
+  }
+
+  Future<void> setQuickSendToDefaultDirectly(bool enabled) async {
+    await updateSettings(
+      settings.copyWith(quickSendToDefaultDirectly: enabled),
+    );
+  }
+
   Future<void> setAutoAcceptAll(bool enabled) async {
     await updateSettings(settings.copyWith(autoAcceptAll: enabled));
   }
@@ -596,6 +732,7 @@ class AppState extends ChangeNotifier {
       // 服务端/核心不支持时保持空表。
     }
   }
+
   Future<void> setAutoStart(bool enabled) async {
     await updateSettings(settings.copyWith(autoStart: enabled));
     try {
@@ -613,6 +750,10 @@ class AppState extends ChangeNotifier {
   /// 读取本地传输任务（登录/切页时刷新）。
   Future<void> refreshTransfers() async {
     try {
+      // 先向服务端追平离线中转任务；断网/离线时忽略，只刷新本地缓存。
+      try {
+        await CoreApi.syncIncomingTransfers();
+      } catch (_) {}
       transfers = await CoreApi.listTransfers();
     } catch (error) {
       lastError = '$error';
@@ -710,23 +851,65 @@ class AppState extends ChangeNotifier {
     List<String> paths,
     String toDeviceId, {
     bool cleanupSource = false,
+    bool notify = true,
   }) async {
     final created = <AppTransfer>[];
+    final broadcast = toDeviceId == groupTarget;
     for (final path in paths) {
       try {
-        final task = await CoreApi.sendFile(
-          toDeviceId: toDeviceId,
-          localPath: path,
-          cleanupSource: cleanupSource,
-        );
+        final task = broadcast
+            ? await CoreApi.sendBroadcastFile(
+                localPath: path,
+                ttlHours: settings.defaultBroadcastTtlHours,
+                cleanupSource: cleanupSource,
+              )
+            : await CoreApi.sendFile(
+                toDeviceId: toDeviceId,
+                localPath: path,
+                cleanupSource: cleanupSource,
+              );
         _upsertTransfer(task);
         created.add(task);
       } catch (error) {
         lastError = '$error';
       }
     }
+    if (created.isNotEmpty && notify) {
+      _notify(
+        broadcast ? '开始群发' : '开始发送',
+        '${created.length} 个文件${broadcast ? '（同组全部设备）' : ''}',
+      );
+    }
+    notifyListeners();
+    return created;
+  }
+
+  /// 手动回退路径：按每个 pending 文件的 cleanupSource 逐个发送。
+  Future<List<AppTransfer>> sendPendingShareFiles(String toDeviceId) async {
+    final pending = [...pendingShareFiles];
+    final created = <AppTransfer>[];
+    // 同一批分享文件清理语义一致；按 true/false 分组，避免通知刷屏。
+    final cleanup = pending.where((file) => file.cleanupSource).toList();
+    final keep = pending.where((file) => !file.cleanupSource).toList();
+    if (keep.isNotEmpty) {
+      created.addAll(
+        await sendFiles(
+          keep.map((file) => file.path).toList(),
+          toDeviceId,
+        ),
+      );
+    }
+    if (cleanup.isNotEmpty) {
+      created.addAll(
+        await sendFiles(
+          cleanup.map((file) => file.path).toList(),
+          toDeviceId,
+          cleanupSource: true,
+        ),
+      );
+    }
     if (created.isNotEmpty) {
-      _notify('开始发送', '${created.length} 个文件');
+      clearPendingShareFiles();
     }
     notifyListeners();
     return created;
@@ -848,5 +1031,286 @@ class AppState extends ChangeNotifier {
   void clearError() {
     lastError = null;
     notifyListeners();
+  }
+  // ---------- P5 聊天 ----------
+
+  String get groupConversationId => 'group:${identity?.groupId ?? ''}';
+
+  String dmConversationId(String peerId) {
+    final self = identity?.deviceId ?? '';
+    final ids = <String>[self, peerId]..sort();
+    return 'dm:${ids[0]}:${ids[1]}';
+  }
+
+  List<AppMessage> messagesFor(String conversationId) =>
+      List<AppMessage>.unmodifiable(
+        _messages[conversationId] ?? const <AppMessage>[],
+      );
+
+  int get totalUnread =>
+      conversations.fold(0, (sum, item) => sum + item.unreadCount);
+
+  int get chatUnreadBadge => totalUnread > 99 ? 99 : totalUnread;
+
+  void _upsertMessage(AppMessage message) {
+    final list = _messages.putIfAbsent(
+      message.conversationId,
+      () => <AppMessage>[],
+    );
+    final index = list.indexWhere((item) => item.msgId == message.msgId);
+    if (index >= 0) {
+      list[index] = message;
+    } else {
+      list.add(message);
+    }
+    list.sort((a, b) {
+      if (a.seq > 0 && b.seq > 0) return a.seq.compareTo(b.seq);
+      return a.createdAt.compareTo(b.createdAt);
+    });
+  }
+
+  void _updateMessage(String msgId, AppMessage Function(AppMessage) update) {
+    for (final entry in _messages.entries) {
+      final index = entry.value.indexWhere((item) => item.msgId == msgId);
+      if (index >= 0) {
+        entry.value[index] = update(entry.value[index]);
+        return;
+      }
+    }
+  }
+
+  Future<void> refreshChatConversations() async {
+    try {
+      conversations = await CoreApi.listChatConversations();
+      notifyListeners();
+    } catch (error) {
+      lastError = '$error';
+    }
+  }
+
+  Future<void> refreshChat() async {
+    try {
+      await CoreApi.syncChatMessages();
+      await refreshChatConversations();
+      lastError = null;
+    } catch (error) {
+      lastError = '$error';
+      notifyListeners();
+    }
+  }
+
+  /// 打开会话：拉本地缓存、标记已读。
+  Future<void> openChat(String conversationId) async {
+    activeConversationId = conversationId;
+    try {
+      final loaded = await CoreApi.listChatMessages(
+        conversationId: conversationId,
+      );
+      final merged = <String, AppMessage>{
+        for (final item in _messages[conversationId] ?? const <AppMessage>[])
+          item.msgId: item,
+        for (final item in loaded) item.msgId: item,
+      };
+      _messages[conversationId] = merged.values.toList()
+        ..sort((a, b) => a.seq > 0 && b.seq > 0
+            ? a.seq.compareTo(b.seq)
+            : a.createdAt.compareTo(b.createdAt));
+      await markConversationRead(conversationId);
+    } catch (error) {
+      lastError = '$error';
+    }
+    notifyListeners();
+  }
+
+  void closeChat() {
+    activeConversationId = null;
+  }
+
+  Future<void> markConversationRead(String conversationId) async {
+    try {
+      await CoreApi.markConversationRead(conversationId);
+      final list = _messages[conversationId];
+      if (list != null) {
+        for (var i = 0; i < list.length; i++) {
+          list[i] = list[i].copyWith(read: true);
+        }
+      }
+      await refreshChatConversations();
+    } catch (error) {
+      lastError = '$error';
+    }
+  }
+
+  Future<AppMessage?> sendChatText(String conversationId, String text) async {
+    final content = text.trim();
+    if (content.isEmpty || identity == null) return null;
+    final isGroup = conversationId.startsWith('group:');
+    final to = isGroup ? '*' : _peerOfConversation(conversationId);
+    if (to == null) {
+      lastError = '无法确定私聊对端';
+      notifyListeners();
+      return null;
+    }
+    // 整条输入是单个 URL 时按链接发送，允许接收端自动打开。
+    final safeUrl = LinkActions.validateSafeUrl(content);
+    try {
+      final message = safeUrl != null
+          ? await CoreApi.sendChatMessage(
+              conversationId: conversationId,
+              toDeviceId: to,
+              kind: 'link',
+              content: content,
+              url: safeUrl,
+              title: _linkTitle(safeUrl),
+              openAction: true,
+            )
+          : await CoreApi.sendChatMessage(
+              conversationId: conversationId,
+              toDeviceId: to,
+              kind: 'text',
+              content: content,
+            );
+      _upsertMessage(message);
+      await refreshChatConversations();
+      notifyListeners();
+      return message;
+    } catch (error) {
+      lastError = '$error';
+      notifyListeners();
+      await openChat(conversationId);
+      return null;
+    }
+  }
+
+  Future<void> sendChatAttachmentMessage(
+    String conversationId,
+    String path, {
+    int? ttlHours,
+    bool cleanupSource = false,
+  }) async {
+    final isGroup = conversationId.startsWith('group:');
+    final to = isGroup ? '*' : _peerOfConversation(conversationId);
+    if (to == null) return;
+    try {
+      await CoreApi.sendChatAttachment(
+        conversationId: conversationId,
+        toDeviceId: to,
+        localPath: path,
+        ttlHours:
+            isGroup ? (ttlHours ?? settings.defaultBroadcastTtlHours) : null,
+        cleanupSource: cleanupSource,
+      );
+      if (settings.notificationsEnabled) {
+        _notify('正在发送', path.split(Platform.pathSeparator).last);
+      }
+      notifyListeners();
+    } catch (error) {
+      lastError = '$error';
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadChatAttachmentMessage(AppMessage message) async {
+    try {
+      final dir = await defaultSaveDir();
+      final updated = await CoreApi.downloadChatAttachment(
+        msgId: message.msgId,
+        saveDir: dir,
+      );
+      _upsertMessage(updated);
+      notifyListeners();
+    } catch (error) {
+      lastError = '$error';
+      notifyListeners();
+    }
+  }
+
+  Future<void> openChatMessageFile(AppMessage message) async {
+    if (message.localPath == null || message.localPath!.isEmpty) return;
+    final path = publishedPaths[message.taskId] ?? message.localPath!;
+    await FileActions.openFile(path);
+  }
+
+  Future<void> revealChatMessageFile(AppMessage message) async {
+    if (message.localPath == null || message.localPath!.isEmpty) return;
+    final path = publishedPaths[message.taskId] ?? message.localPath!;
+    await FileActions.openFolder(path);
+  }
+
+  Future<void> openChatLink(AppMessage message) async {
+    final safe = LinkActions.validateSafeUrl(message.url);
+    if (safe == null) {
+      lastError = '链接不安全或格式不正确';
+      notifyListeners();
+      return;
+    }
+    final opened = await LinkActions.open(safe);
+    if (!opened) {
+      lastError = '没有可用的浏览器打开链接';
+    }
+    notifyListeners();
+  }
+
+  Future<void> _maybeAutoOpenLink(AppMessage message) async {
+    if (!settings.autoOpenLinks) return;
+    if (message.kind != 'link' || !message.openAction || message.autoOpened) {
+      return;
+    }
+    if (message.fromDeviceId == identity?.deviceId) return;
+    if (!settings.shouldAutoAccept(message.fromDeviceId)) return;
+    if (DateTime.now().millisecondsSinceEpoch - message.createdAt > 60000) {
+      return;
+    }
+    final safe = LinkActions.validateSafeUrl(message.url);
+    if (safe == null) return;
+    if (!await LinkActions.open(safe)) return;
+    try {
+      await CoreApi.markMessageAutoOpened(message.msgId);
+      _updateMessage(
+        message.msgId,
+        (item) => item.copyWith(autoOpened: true),
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setAutoOpenLinks(bool enabled) async {
+    await updateSettings(settings.copyWith(autoOpenLinks: enabled));
+  }
+
+  String? _peerOfConversation(String conversationId) {
+    if (!conversationId.startsWith('dm:')) return null;
+    String? fromMessage;
+    for (final item in _messages[conversationId] ?? const <AppMessage>[]) {
+      if (item.fromDeviceId.isNotEmpty &&
+          item.fromDeviceId != identity?.deviceId) {
+        fromMessage = item.fromDeviceId;
+      }
+    }
+    if (fromMessage != null) return fromMessage;
+    final parts = conversationId.substring(3).split(':');
+    if (parts.length != 2) return null;
+    final self = identity?.deviceId;
+    if (parts[0] == self) return parts[1];
+    if (parts[1] == self) return parts[0];
+    return null;
+  }
+
+  String _linkTitle(String url) {
+    final uri = Uri.tryParse(url);
+    return uri?.host.isNotEmpty == true ? uri!.host : '链接';
+  }
+
+  String _messagePreview(AppMessage message) {
+    switch (message.kind) {
+      case 'link':
+        return message.title ?? message.content;
+      case 'image':
+        return '[图片] ${message.content}';
+      case 'file':
+        return '[文件] ${message.content}';
+      default:
+        return message.content;
+    }
   }
 }

@@ -99,3 +99,98 @@ pub struct PeerRouteInfo {
     pub port: Option<u16>,
     pub last_ok_at: Option<i64>,
 }
+
+/// 一条聊天消息（服务端 messages 表 + 本地附件状态）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessageInfo {
+    pub msg_id: String,
+    pub seq: u64,
+    pub conversation_id: String,
+    pub from_device_id: String,
+    pub to_device_id: String,
+    pub kind: String,
+    pub content: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub open_action: bool,
+    pub task_id: Option<String>,
+    pub meta_json: String,
+    pub local_path: Option<String>,
+    pub download_status: String,
+    pub status: String,
+    pub auto_opened: bool,
+    pub created_at: i64,
+    pub read: bool,
+    pub error_message: Option<String>,
+}
+
+impl ChatMessageInfo {
+    /// 从服务端 `MessageView` JSON 转本地模型（本地字段取默认值）。
+    pub fn from_server(value: &serde_json::Value) -> Option<Self> {
+        let msg_id = value.get("msg_id")?.as_str()?.to_string();
+        Some(Self {
+            msg_id,
+            seq: value.get("seq").and_then(|v| v.as_u64()).unwrap_or(0),
+            conversation_id: value.get("conversation_id")?.as_str()?.to_string(),
+            from_device_id: value.get("from_device_id")?.as_str()?.to_string(),
+            to_device_id: value
+                .get("to_device_id")?
+                .as_str()
+                .unwrap_or("*")
+                .to_string(),
+            kind: value
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("text")
+                .to_string(),
+            content: value
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            url: value
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            title: value
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            open_action: value
+                .get("open_action")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            task_id: value
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            meta_json: value
+                .get("meta")
+                .map(|item| item.to_string())
+                .unwrap_or_else(|| "{}".into()),
+            local_path: None,
+            download_status: "none".into(),
+            status: "sent".into(),
+            auto_opened: false,
+            created_at: value
+                .get("created_at")
+                .and_then(|v| v.as_i64())
+                .unwrap_or_else(crate::crypto::now_ms),
+            read: false,
+            error_message: None,
+        })
+    }
+}
+
+/// 会话摘要（用于消息列表）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatConversationInfo {
+    pub conversation_id: String,
+    pub is_group: bool,
+    /// 1v1 对端；群为 `*`。
+    pub peer_device_id: String,
+    pub title: String,
+    pub unread_count: u32,
+    pub last_message: Option<ChatMessageInfo>,
+    pub updated_at: i64,
+}

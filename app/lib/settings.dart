@@ -5,16 +5,25 @@ import 'dart:io';
 class AppSettings {
   const AppSettings({
     this.defaultSendDeviceId,
+    this.quickSendToDefaultDirectly = true,
+    this.defaultBroadcastTtlHours = 24,
     this.autoAcceptAll = false,
     this.autoAcceptPeers = const [],
     this.notificationsEnabled = true,
     this.closeToBackground = true,
     this.saveDirectory,
     this.autoStart = false,
+    this.autoOpenLinks = true,
   });
 
-  /// 右键/分享发送时默认选中的设备。
+  /// 右键/分享发送时默认选中的设备；`__group__` 表示全设备群（P3 启用）。
   final String? defaultSendDeviceId;
+
+  /// 默认目标有效时，右键菜单/系统分享不再弹确认面板，直接发送。
+  final bool quickSendToDefaultDirectly;
+
+  /// 群发文件默认保留小时数（P3 启用）。
+  final int defaultBroadcastTtlHours;
 
   /// 是否自动接收所有设备的文件。
   final bool autoAcceptAll;
@@ -35,12 +44,17 @@ class AppSettings {
   /// 开机自启。
   final bool autoStart;
 
+  /// 收到“自动接收设备”的实时链接时，直接用默认浏览器打开。
+  final bool autoOpenLinks;
+
   bool shouldAutoAccept(String deviceId) =>
       autoAcceptAll || autoAcceptPeers.contains(deviceId);
 
   AppSettings copyWith({
     String? defaultSendDeviceId,
     bool clearDefaultSendDevice = false,
+    bool? quickSendToDefaultDirectly,
+    int? defaultBroadcastTtlHours,
     bool? autoAcceptAll,
     List<String>? autoAcceptPeers,
     bool? notificationsEnabled,
@@ -48,11 +62,16 @@ class AppSettings {
     String? saveDirectory,
     bool clearSaveDirectory = false,
     bool? autoStart,
+    bool? autoOpenLinks,
   }) {
     return AppSettings(
       defaultSendDeviceId: clearDefaultSendDevice
           ? null
           : (defaultSendDeviceId ?? this.defaultSendDeviceId),
+      quickSendToDefaultDirectly:
+          quickSendToDefaultDirectly ?? this.quickSendToDefaultDirectly,
+      defaultBroadcastTtlHours:
+          defaultBroadcastTtlHours ?? this.defaultBroadcastTtlHours,
       autoAcceptAll: autoAcceptAll ?? this.autoAcceptAll,
       autoAcceptPeers: autoAcceptPeers ?? this.autoAcceptPeers,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
@@ -60,6 +79,7 @@ class AppSettings {
       saveDirectory:
           clearSaveDirectory ? null : (saveDirectory ?? this.saveDirectory),
       autoStart: autoStart ?? this.autoStart,
+      autoOpenLinks: autoOpenLinks ?? this.autoOpenLinks,
     );
   }
 
@@ -67,6 +87,10 @@ class AppSettings {
     final peers = json['autoAcceptPeers'];
     return AppSettings(
       defaultSendDeviceId: json['defaultSendDeviceId'] as String?,
+      quickSendToDefaultDirectly:
+          json['quickSendToDefaultDirectly'] as bool? ?? true,
+      defaultBroadcastTtlHours:
+          (json['defaultBroadcastTtlHours'] as num?)?.toInt() ?? 24,
       autoAcceptAll: json['autoAcceptAll'] as bool? ?? false,
       autoAcceptPeers: peers is List
           ? peers.whereType<String>().toList(growable: false)
@@ -75,17 +99,21 @@ class AppSettings {
       closeToBackground: json['closeToBackground'] as bool? ?? true,
       saveDirectory: json['saveDirectory'] as String?,
       autoStart: json['autoStart'] as bool? ?? false,
+      autoOpenLinks: json['autoOpenLinks'] as bool? ?? true,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'defaultSendDeviceId': defaultSendDeviceId,
+        'quickSendToDefaultDirectly': quickSendToDefaultDirectly,
+        'defaultBroadcastTtlHours': defaultBroadcastTtlHours,
         'autoAcceptAll': autoAcceptAll,
         'autoAcceptPeers': autoAcceptPeers,
         'notificationsEnabled': notificationsEnabled,
         'closeToBackground': closeToBackground,
         'saveDirectory': saveDirectory,
         'autoStart': autoStart,
+        'autoOpenLinks': autoOpenLinks,
       };
 }
 

@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::CoreError;
-use crate::models::{IdentityInfo, PeerDevice};
+use crate::models::{ChatMessageInfo, IdentityInfo, PeerDevice};
 
 /// 客户端本地 SQLite。
 ///
@@ -87,6 +87,31 @@ impl Storage {
                 status        TEXT NOT NULL DEFAULT 'active',
                 updated_at    INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                msg_id          TEXT PRIMARY KEY,
+                seq             INTEGER NOT NULL DEFAULT 0,
+                conversation_id TEXT NOT NULL,
+                from_device_id  TEXT NOT NULL,
+                to_device_id    TEXT NOT NULL,
+                kind            TEXT NOT NULL,
+                content         TEXT NOT NULL,
+                url             TEXT,
+                title           TEXT,
+                open_action     INTEGER NOT NULL DEFAULT 0,
+                task_id         TEXT,
+                meta_json       TEXT,
+                local_path      TEXT,
+                download_status TEXT NOT NULL DEFAULT 'none',
+                status          TEXT NOT NULL DEFAULT 'sent',
+                auto_opened     INTEGER NOT NULL DEFAULT 0,
+                created_at      INTEGER NOT NULL,
+                read_at         INTEGER,
+                error_message   TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_conv_seq
+                ON chat_messages (conversation_id, seq DESC, created_at DESC);
             "#,
         )?;
         Ok(())
@@ -472,4 +497,237 @@ impl Storage {
         )?;
         Ok(value as u64)
     }
+
+    // ---------- 聊天消息（本地缓存） ----------
+
+    pub fn get_chat_last_seq(&self) -> Result<u64, CoreError> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM self_identity_meta WHERE key = 'chat_last_seq'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "0".into());
+        Ok(value.parse().unwrap_or(0))
+    }
+
+    pub fn set_chat_last_seq(&self, seq: u64) -> Result<(), CoreError> {
+        // 单调递增，避免追平时旧响应把进度回退。
+        self.conn.execute(
+            "INSERT INTO self_identity_meta (key, value) VALUES ('chat_last_seq', ?1)
+             ON CONFLICT(key) DO UPDATE SET value =
+                 CAST(MAX(CAST(self_identity_meta.value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)",
+            params![seq.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn has_chat_message(&self, msg_id: &str) -> Result<bool, CoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM chat_messages WHERE msg_id = ?1",
+            params![msg_id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn get_chat_message(&self, msg_id: &str) -> Result<Option<ChatMessageInfo>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id, seq, conversation_id, from_device_id, to_device_id, kind, content,
+                    url, title, open_action, task_id, meta_json, local_path, download_status,
+                    status, auto_opened, created_at, read_at, error_message
+             FROM chat_messages WHERE msg_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![msg_id], chat_row_to_message)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn upsert_chat_message(&self, message: &ChatMessageInfo) -> Result<(), CoreError> {
+        self.conn.execute(
+            "INSERT INTO chat_messages
+                (msg_id, seq, conversation_id, from_device_id, to_device_id, kind, content,
+                 url, title, open_action, task_id, meta_json, local_path, download_status,
+                 status, auto_opened, created_at, read_at, error_message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     CASE WHEN ?18 = 0 THEN NULL ELSE ?17 END, ?19)
+             ON CONFLICT(msg_id) DO UPDATE SET
+                seq = excluded.seq,
+                conversation_id = excluded.conversation_id,
+                from_device_id = excluded.from_device_id,
+                to_device_id = excluded.to_device_id,
+                kind = excluded.kind,
+                content = excluded.content,
+                url = excluded.url,
+                title = excluded.title,
+                open_action = excluded.open_action,
+                task_id = excluded.task_id,
+                meta_json = excluded.meta_json,
+                created_at = excluded.created_at,
+                status = CASE
+                    WHEN chat_messages.status IN ('sending', 'failed') AND excluded.status = 'sent'
+                    THEN 'sent' ELSE chat_messages.status END,
+                download_status = CASE
+                    WHEN chat_messages.download_status IN ('downloading', 'done')
+                    THEN chat_messages.download_status ELSE excluded.download_status END,
+                local_path = COALESCE(chat_messages.local_path, excluded.local_path),
+                error_message = COALESCE(chat_messages.error_message, excluded.error_message)",
+            params![
+                message.msg_id,
+                message.seq as i64,
+                message.conversation_id,
+                message.from_device_id,
+                message.to_device_id,
+                message.kind,
+                message.content,
+                message.url,
+                message.title,
+                i32::from(message.open_action),
+                message.task_id,
+                message.meta_json,
+                message.local_path,
+                message.download_status,
+                message.status,
+                i32::from(message.auto_opened),
+                message.created_at,
+                message.seq,
+                i32::from(message.read),
+                message.error_message,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 返回按 seq 升序的消息；`before_seq=0` 表示取最新一页。
+    pub fn list_chat_messages(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        before_seq: u64,
+    ) -> Result<Vec<ChatMessageInfo>, CoreError> {
+        let limit = limit.clamp(1, 200);
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id, seq, conversation_id, from_device_id, to_device_id, kind, content,
+                    url, title, open_action, task_id, meta_json, local_path, download_status,
+                    status, auto_opened, created_at, read_at, error_message
+             FROM chat_messages
+             WHERE conversation_id = ?1 AND (?2 = 0 OR seq < ?2)
+             ORDER BY seq DESC, created_at DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![conversation_id, before_seq as i64, limit as i64],
+            chat_row_to_message,
+        )?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// 返回 (conversation_id, latest_message, unread_count)，按最新消息倒序。
+    pub fn list_chat_conversations(
+        &self,
+        self_device_id: &str,
+    ) -> Result<Vec<(String, ChatMessageInfo, u32)>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id, seq, conversation_id, from_device_id, to_device_id, kind, content,
+                    url, title, open_action, task_id, meta_json, local_path, download_status,
+                    status, auto_opened, created_at, read_at, error_message
+             FROM chat_messages ORDER BY seq DESC, created_at DESC",
+        )?;
+        let rows = stmt.query_map([], chat_row_to_message)?;
+        let mut order: Vec<String> = Vec::new();
+        let mut latest: std::collections::HashMap<String, ChatMessageInfo> =
+            std::collections::HashMap::new();
+        let mut unread: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+        for row in rows {
+            let message = row?;
+            let conversation = message.conversation_id.clone();
+            if !latest.contains_key(&conversation) {
+                order.push(conversation.clone());
+                latest.insert(conversation.clone(), message.clone());
+            }
+            if !message.read && message.from_device_id != self_device_id {
+                *unread.entry(conversation).or_insert(0) += 1;
+            }
+        }
+        let mut result = Vec::new();
+        for conversation in order {
+            if let Some(message) = latest.remove(&conversation) {
+                result.push((
+                    conversation.clone(),
+                    message,
+                    *unread.get(&conversation).unwrap_or(&0),
+                ));
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn mark_conversation_read(
+        &self,
+        conversation_id: &str,
+        self_device_id: &str,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE chat_messages SET read_at = ?1
+             WHERE conversation_id = ?2 AND read_at IS NULL AND from_device_id != ?3",
+            params![crate::crypto::now_ms(), conversation_id, self_device_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_message_auto_opened(&self, msg_id: &str) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE chat_messages SET auto_opened = 1 WHERE msg_id = ?1",
+            params![msg_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_chat_attachment(
+        &self,
+        msg_id: &str,
+        download_status: &str,
+        local_path: Option<&str>,
+        error_message: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE chat_messages SET download_status = ?1,
+                local_path = COALESCE(?2, local_path),
+                error_message = ?3
+             WHERE msg_id = ?4",
+            params![download_status, local_path, error_message, msg_id],
+        )?;
+        Ok(())
+    }
+}
+
+fn chat_row_to_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageInfo> {
+    let meta_json: Option<String> = row.get(11)?;
+    let read_at: Option<i64> = row.get(17)?;
+    Ok(ChatMessageInfo {
+        msg_id: row.get(0)?,
+        seq: row.get::<_, i64>(1)? as u64,
+        conversation_id: row.get(2)?,
+        from_device_id: row.get(3)?,
+        to_device_id: row.get(4)?,
+        kind: row.get(5)?,
+        content: row.get(6)?,
+        url: row.get(7)?,
+        title: row.get(8)?,
+        open_action: row.get::<_, i64>(9)? != 0,
+        task_id: row.get(10)?,
+        meta_json: meta_json.unwrap_or_else(|| "{}".into()),
+        local_path: row.get(12)?,
+        download_status: row.get(13)?,
+        status: row.get(14)?,
+        auto_opened: row.get::<_, i64>(15)? != 0,
+        created_at: row.get(16)?,
+        read: read_at.is_some(),
+        error_message: row.get(18)?,
+    })
 }

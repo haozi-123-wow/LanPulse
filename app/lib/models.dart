@@ -1,6 +1,7 @@
 /// UI 侧领域模型：与 FRB 生成的类型解耦，避免界面直接依赖生成代码。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 class AppIdentity {
@@ -101,9 +102,8 @@ class AppRoute {
   bool get isLan => mode == 'lan';
 
   factory AppRoute.fromJson(Map<String, dynamic> json) => AppRoute(
-        deviceId: json['device_id'] as String? ??
-            json['deviceId'] as String? ??
-            '',
+        deviceId:
+            json['device_id'] as String? ?? json['deviceId'] as String? ?? '',
         mode: json['mode'] as String? ?? 'offline',
         rttMs: (json['rtt_ms'] as int?) ?? (json['rttMs'] as int?),
         ip: json['ip'] as String?,
@@ -133,7 +133,8 @@ class AppTransfer {
   final String fileName;
   final int fileSize;
   final int doneBytes;
-  final String status; // pending/uploading/ready/downloading/done/failed/canceled
+  final String
+      status; // pending/uploading/ready/downloading/done/failed/canceled
   final String localPath;
   final String? errorMessage;
   final String transport;
@@ -141,7 +142,8 @@ class AppTransfer {
   final int createdAt;
 
   bool get incoming => direction == 'recv';
-  bool get finished => status == 'done' || status == 'failed' || status == 'canceled';
+  bool get finished =>
+      status == 'done' || status == 'failed' || status == 'canceled';
   bool get active => status == 'uploading' || status == 'downloading';
   bool get waitingAccept => status == 'pending' || status == 'ready';
   double get progress {
@@ -195,4 +197,154 @@ class PendingShareFile {
   final bool cleanupSource;
 
   String get name => path.split(Platform.pathSeparator).last;
+}
+
+/// 一条聊天消息（与 Rust ChatMessageInfo 解耦）。
+class AppMessage {
+  const AppMessage({
+    required this.msgId,
+    required this.seq,
+    required this.conversationId,
+    required this.fromDeviceId,
+    required this.toDeviceId,
+    required this.kind,
+    required this.content,
+    this.url,
+    this.title,
+    this.openAction = false,
+    this.taskId,
+    this.meta = const {},
+    this.localPath,
+    this.downloadStatus = 'none',
+    this.status = 'sent',
+    this.autoOpened = false,
+    required this.createdAt,
+    this.read = false,
+    this.errorMessage,
+  });
+
+  final String msgId;
+  final int seq;
+  final String conversationId;
+  final String fromDeviceId;
+  final String toDeviceId;
+  final String kind;
+  final String content;
+  final String? url;
+  final String? title;
+  final bool openAction;
+  final String? taskId;
+  final Map<String, dynamic> meta;
+  final String? localPath;
+  final String downloadStatus;
+  final String status;
+  final bool autoOpened;
+  final int createdAt;
+  final bool read;
+  final String? errorMessage;
+
+  bool get isLink => kind == 'link';
+  bool get isImage => kind == 'image' || _looksLikeImage(content);
+
+  bool get hasAttachment =>
+      (kind == 'image' || kind == 'file') && taskId != null;
+  bool get downloaded => downloadStatus == 'done' && localPath != null;
+
+  int get fileSize => (meta['file_size'] as num?)?.toInt() ?? 0;
+
+  bool isMine(String selfId) => fromDeviceId == selfId;
+
+  static bool _looksLikeImage(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp');
+  }
+
+  AppMessage copyWith({
+    int? seq,
+    String? status,
+    String? downloadStatus,
+    String? localPath,
+    String? errorMessage,
+    bool? read,
+    bool? autoOpened,
+  }) =>
+      AppMessage(
+        msgId: msgId,
+        seq: seq ?? this.seq,
+        conversationId: conversationId,
+        fromDeviceId: fromDeviceId,
+        toDeviceId: toDeviceId,
+        kind: kind,
+        content: content,
+        url: url,
+        title: title,
+        openAction: openAction,
+        taskId: taskId,
+        meta: meta,
+        localPath: localPath ?? this.localPath,
+        downloadStatus: downloadStatus ?? this.downloadStatus,
+        status: status ?? this.status,
+        autoOpened: autoOpened ?? this.autoOpened,
+        createdAt: createdAt,
+        read: read ?? this.read,
+        errorMessage: errorMessage ?? this.errorMessage,
+      );
+
+  static Map<String, dynamic> _metaFromJson(Object? meta, Object? metaJson) {
+    if (meta is Map) return Map<String, dynamic>.from(meta);
+    if (metaJson is String && metaJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(metaJson);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return const <String, dynamic>{};
+  }
+
+  factory AppMessage.fromJson(Map<String, dynamic> json) => AppMessage(
+        msgId: (json['msg_id'] as String?) ?? '',
+        seq: (json['seq'] as num?)?.toInt() ?? 0,
+        conversationId: (json['conversation_id'] as String?) ?? '',
+        fromDeviceId: (json['from_device_id'] as String?) ?? '',
+        toDeviceId: (json['to_device_id'] as String?) ?? '',
+        kind: (json['kind'] as String?) ?? 'text',
+        content: (json['content'] as String?) ?? '',
+        url: json['url'] as String?,
+        title: json['title'] as String?,
+        openAction: json['open_action'] as bool? ?? false,
+        taskId: json['task_id'] as String?,
+        meta: _metaFromJson(json['meta'], json['meta_json']),
+        localPath: json['local_path'] as String?,
+        downloadStatus: (json['download_status'] as String?) ?? 'none',
+        status: (json['status'] as String?) ?? 'sent',
+        autoOpened: json['auto_opened'] as bool? ?? false,
+        createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+        read: json['read'] as bool? ?? false,
+        errorMessage: json['error_message'] as String?,
+      );
+}
+
+/// 会话摘要。
+class AppConversation {
+  const AppConversation({
+    required this.conversationId,
+    required this.isGroup,
+    required this.peerDeviceId,
+    required this.title,
+    this.unreadCount = 0,
+    this.lastMessage,
+    this.updatedAt = 0,
+  });
+
+  final String conversationId;
+  final bool isGroup;
+  final String peerDeviceId;
+  final String title;
+  final int unreadCount;
+  final AppMessage? lastMessage;
+  final int updatedAt;
 }

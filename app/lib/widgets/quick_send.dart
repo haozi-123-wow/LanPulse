@@ -16,6 +16,7 @@ class QuickSendPanel extends StatefulWidget {
     required this.files,
     required this.onClose,
     this.compact = false,
+    this.autoSend = false,
     this.onAllFinished,
   });
 
@@ -23,6 +24,7 @@ class QuickSendPanel extends StatefulWidget {
   final List<String> files;
   final VoidCallback onClose;
   final bool compact;
+  final bool autoSend;
   final VoidCallback? onAllFinished;
 
   @override
@@ -41,9 +43,15 @@ class _QuickSendPanelState extends State<QuickSendPanel> {
   void initState() {
     super.initState();
     _target = _initialDevice();
-    _makeDefault = _target != null &&
-        widget.state.settings.defaultSendDeviceId == _target;
+    _makeDefault =
+        _target != null && widget.state.settings.defaultSendDeviceId == _target;
     widget.state.addListener(_onStateChanged);
+    if (widget.autoSend) {
+      // 等首帧渲染出进度条后再发送，避免用户看到空白小窗。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_send());
+      });
+    }
   }
 
   @override
@@ -56,11 +64,16 @@ class _QuickSendPanelState extends State<QuickSendPanel> {
   String? _initialDevice() {
     final defaultId = widget.state.settings.defaultSendDeviceId;
     final candidates = widget.state.peers.where((peer) => peer.isActive);
+    final canGroup = widget.state.identity?.isActive == true;
+    if (defaultId == AppState.groupTarget && canGroup) {
+      return AppState.groupTarget;
+    }
     if (defaultId != null &&
         candidates.any((peer) => peer.deviceId == defaultId)) {
       return defaultId;
     }
-    return candidates.isEmpty ? null : candidates.first.deviceId;
+    if (candidates.isNotEmpty) return candidates.first.deviceId;
+    return canGroup ? AppState.groupTarget : null;
   }
 
   void _onStateChanged() {
@@ -107,8 +120,7 @@ class _QuickSendPanelState extends State<QuickSendPanel> {
     if (_makeDefault) {
       await widget.state.setDefaultSendDevice(target);
     }
-    final created =
-        await widget.state.sendFiles(widget.files, target);
+    final created = await widget.state.sendFiles(widget.files, target);
     if (!mounted) return;
     setState(() {
       _sending = false;
@@ -123,6 +135,14 @@ class _QuickSendPanelState extends State<QuickSendPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final peers = widget.state.peers.where((peer) => peer.isActive).toList();
+    final canGroup = widget.state.identity?.isActive == true;
+    final target = _target != null &&
+            (widget.state.peers.any((peer) => peer.deviceId == _target) ||
+                _target == AppState.groupTarget)
+        ? _target
+        : (peers.isEmpty
+            ? (canGroup ? AppState.groupTarget : null)
+            : peers.first.deviceId);
     final error = widget.state.lastError;
     return SizedBox(
       width: widget.compact ? 420 : 380,
@@ -169,30 +189,34 @@ class _QuickSendPanelState extends State<QuickSendPanel> {
               ),
             ),
             const SizedBox(height: 12),
-            if (peers.isEmpty)
+            if (peers.isEmpty && !canGroup)
               Text(
-                '没有可用的接收设备，请先让设备上线。',
+                '没有可用的接收设备（已吊销或名册未同步）。',
                 style: TextStyle(color: theme.colorScheme.error),
               )
             else
               DropdownButtonFormField<String>(
-                value: _target,
+                value: target,
                 decoration: const InputDecoration(
                   labelText: '发送到',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
-                items: peers
-                    .map(
-                      (peer) => DropdownMenuItem<String>(
-                        value: peer.deviceId,
-                        child: Text(
-                          peer.online ? peer.name : '${peer.name}（离线）',
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                items: <DropdownMenuItem<String>>[
+                  if (canGroup)
+                    const DropdownMenuItem<String>(
+                      value: AppState.groupTarget,
+                      child: Text('全部设备（群发）'),
+                    ),
+                  for (final peer in peers)
+                    DropdownMenuItem<String>(
+                      value: peer.deviceId,
+                      child: Text(
+                        peer.online ? peer.name : '${peer.name}（离线）',
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    )
-                    .toList(growable: false),
+                    ),
+                ],
                 onChanged: _sending
                     ? null
                     : (value) => setState(() => _target = value),
@@ -283,11 +307,13 @@ class QuickSendPage extends StatelessWidget {
     required this.state,
     required this.files,
     required this.onClose,
+    this.autoSend = false,
   });
 
   final AppState state;
   final List<String> files;
   final VoidCallback onClose;
+  final bool autoSend;
 
   @override
   Widget build(BuildContext context) {
@@ -300,6 +326,7 @@ class QuickSendPage extends StatelessWidget {
               state: state,
               files: files,
               compact: true,
+              autoSend: autoSend,
               onClose: onClose,
               onAllFinished: onClose,
             ),

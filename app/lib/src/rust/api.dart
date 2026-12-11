@@ -54,6 +54,14 @@ Future<TransferTaskInfo> sendFile(
         localPath: localPath,
         cleanupSource: cleanupSource);
 
+/// 群发文件到同组全部设备（群发任务保留 ttl_hours 小时后由服务端清理）。
+Future<TransferTaskInfo> sendBroadcastFile(
+        {required String localPath,
+        required int ttlHours,
+        required bool cleanupSource}) =>
+    RustLib.instance.api.crateApiSendBroadcastFile(
+        localPath: localPath, ttlHours: ttlHours, cleanupSource: cleanupSource);
+
 /// 接收文件到指定目录（含磁盘预检、断点续传与 SHA-256 校验）。
 Future<TransferTaskInfo> acceptFile(
         {required String taskId, required String saveDir}) =>
@@ -74,6 +82,61 @@ Future<List<TransferTaskInfo>> syncIncomingTransfers() =>
 
 Future<List<TransferTaskInfo>> listTransfers() =>
     RustLib.instance.api.crateApiListTransfers();
+
+Future<int> syncChatMessages() =>
+    RustLib.instance.api.crateApiSyncChatMessages();
+
+Future<ChatMessageInfo> sendChatMessage(
+        {required String conversationId,
+        required String toDeviceId,
+        required String kind,
+        required String content,
+        String? url,
+        String? title,
+        required bool openAction}) =>
+    RustLib.instance.api.crateApiSendChatMessage(
+        conversationId: conversationId,
+        toDeviceId: toDeviceId,
+        kind: kind,
+        content: content,
+        url: url,
+        title: title,
+        openAction: openAction);
+
+Future<TransferTaskInfo> sendChatAttachment(
+        {required String conversationId,
+        required String toDeviceId,
+        required String localPath,
+        int? ttlHours,
+        required bool cleanupSource}) =>
+    RustLib.instance.api.crateApiSendChatAttachment(
+        conversationId: conversationId,
+        toDeviceId: toDeviceId,
+        localPath: localPath,
+        ttlHours: ttlHours,
+        cleanupSource: cleanupSource);
+
+Future<ChatMessageInfo> downloadChatAttachment(
+        {required String msgId, required String saveDir}) =>
+    RustLib.instance.api
+        .crateApiDownloadChatAttachment(msgId: msgId, saveDir: saveDir);
+
+Future<List<ChatConversationInfo>> listChatConversations() =>
+    RustLib.instance.api.crateApiListChatConversations();
+
+Future<List<ChatMessageInfo>> listChatMessages(
+        {required String conversationId,
+        required int limit,
+        required BigInt beforeSeq}) =>
+    RustLib.instance.api.crateApiListChatMessages(
+        conversationId: conversationId, limit: limit, beforeSeq: beforeSeq);
+
+Future<void> markConversationRead({required String conversationId}) =>
+    RustLib.instance.api
+        .crateApiMarkConversationRead(conversationId: conversationId);
+
+Future<void> markMessageAutoOpened({required String msgId}) =>
+    RustLib.instance.api.crateApiMarkMessageAutoOpened(msgId: msgId);
 
 /// 订阅核心事件。
 ///

@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../link_actions.dart';
+import 'chat_list_page.dart';
 import 'device_list_page.dart';
 import 'transfers_page.dart';
 
-/// 主界面：设备与传输两个 Tab；系统分享/右键菜单带入文件时自动切到传输页。
+/// 主界面：设备 / 消息 / 传输三个 Tab；系统分享带入文件时自动切到传输页。
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.state});
 
@@ -26,15 +30,21 @@ class _HomePageState extends State<HomePage> {
       if (call.method == 'shareFiles') {
         final args = call.arguments;
         if (args is Map) {
-          final paths = (args['paths'] as List? ?? const [])
-              .whereType<String>()
-              .toList();
+          final paths =
+              (args['paths'] as List? ?? const []).whereType<String>().toList();
           if (paths.isNotEmpty) {
-            widget.state.enqueueShareFiles(
+            unawaited(_acceptSharedFiles(
               paths,
               cleanupSource: args['cleanupSource'] == true,
-            );
-            setState(() => _tab = 1);
+            ));
+          }
+        }
+      } else if (call.method == 'shareText') {
+        final args = call.arguments;
+        if (args is Map) {
+          final text = args['text'] as String?;
+          if (text != null && text.trim().isNotEmpty) {
+            unawaited(_acceptSharedText(text));
           }
         }
       }
@@ -42,21 +52,101 @@ class _HomePageState extends State<HomePage> {
     });
     // 先注册处理器再拉取：原生侧若在注册前 push 失败会把路径留在 pendingPaths。
     _pullInitialSharedFiles();
+    _pullInitialSharedText();
     widget.state.addListener(_maybeSwitchToTransfers);
   }
 
   Future<void> _pullInitialSharedFiles() async {
     try {
-      final paths = await _shareChannel.invokeListMethod<String>('getInitialSharedFiles');
+      final paths =
+          await _shareChannel.invokeListMethod<String>('getInitialSharedFiles');
       if (paths != null && paths.isNotEmpty) {
-        widget.state.enqueueShareFiles(paths, cleanupSource: true);
-        setState(() => _tab = 1);
+        await _acceptSharedFiles(paths, cleanupSource: true);
       }
     } on MissingPluginException {
       // 桌面/非 Android 平台没有这个通道方法。
     } catch (_) {
       // 拉取失败不影响主流程，下一次分享仍可进入。
     }
+  }
+
+  Future<void> _pullInitialSharedText() async {
+    try {
+      final texts =
+          await _shareChannel.invokeListMethod<String>('getInitialSharedText');
+      if (texts != null && texts.isNotEmpty) {
+        for (final text in texts) {
+          await _acceptSharedText(text);
+        }
+      }
+    } on MissingPluginException {
+      // 桌面平台没有这个通道方法。
+    } catch (_) {}
+  }
+
+  /// Android 文本/链接分享：链接只能发到已注册的默认会话；纯文本退回复制。
+  Future<void> _acceptSharedText(String raw) async {
+    final state = widget.state;
+    final url = LinkActions.validateSafeUrl(raw);
+    if (url == null) {
+      await Clipboard.setData(ClipboardData(text: raw));
+      if (mounted) {
+        setState(() => _tab = 1);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已复制分享文本，请在会话中粘贴发送')),
+        );
+      }
+      return;
+    }
+    if (!state.registered) return;
+
+    var conversation = state.groupConversationId;
+    var title = '全部设备（群发）';
+    final defaultId = state.settings.defaultSendDeviceId;
+    if (defaultId != null && defaultId != AppState.groupTarget) {
+      final peer = state.peers
+          .where((item) => item.deviceId == defaultId && item.isActive)
+          .toList();
+      if (peer.isNotEmpty) {
+        conversation = state.dmConversationId(peer.first.deviceId);
+        title = peer.first.name;
+      }
+    }
+    final sent = await state.sendChatText(conversation, url);
+    if (!mounted) return;
+    setState(() => _tab = 1);
+    if (sent != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('链接已发送到 $title')),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('链接发送失败，请查看消息页错误提示')),
+      );
+    }
+  }
+
+  /// 系统分享入口：默认目标有效时直发并退回原应用，否则进入待发送卡片。
+  Future<void> _acceptSharedFiles(
+    List<String> paths, {
+    required bool cleanupSource,
+  }) async {
+    final direct = await widget.state.tryDirectSendFiles(
+      paths,
+      cleanupSource: cleanupSource,
+    );
+    if (direct) {
+      try {
+        await _shareChannel.invokeMethod<void>('finishQuickShare', {
+          'message': '已开始发送 ${paths.length} 个文件',
+        });
+      } on MissingPluginException {
+        // 非 Android 平台没有原生 Toast/退回逻辑。
+      }
+      return;
+    }
+    widget.state.enqueueShareFiles(paths, cleanupSource: cleanupSource);
+    if (mounted) setState(() => _tab = 2);
   }
 
   @override
@@ -67,8 +157,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _maybeSwitchToTransfers() {
-    if (widget.state.pendingShareFiles.isNotEmpty && _tab != 1) {
-      setState(() => _tab = 1);
+    if (widget.state.pendingShareFiles.isNotEmpty && _tab != 2) {
+      setState(() => _tab = 2);
     }
   }
 
@@ -79,15 +169,24 @@ class _HomePageState extends State<HomePage> {
         index: _tab,
         children: [
           DeviceListPage(state: widget.state),
+          ChatListPage(state: widget.state),
           TransfersPage(state: widget.state),
         ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (index) => setState(() => _tab = index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.devices), label: '设备'),
-          NavigationDestination(icon: Icon(Icons.swap_vert), label: '传输'),
+        destinations: [
+          const NavigationDestination(icon: Icon(Icons.devices), label: '设备'),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: widget.state.chatUnreadBadge > 0,
+              label: Text('${widget.state.chatUnreadBadge}'),
+              child: const Icon(Icons.chat_bubble_outline),
+            ),
+            label: '消息',
+          ),
+          const NavigationDestination(icon: Icon(Icons.swap_vert), label: '传输'),
         ],
       ),
     );

@@ -15,8 +15,8 @@ use crate::core::Core;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
 use crate::models::{
-    CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice, PeerRouteInfo, RegisterRequest,
-    TransferTaskInfo,
+    ChatConversationInfo, ChatMessageInfo, CoreInitConfig, IdentityInfo, LanEndpoint, PeerDevice,
+    PeerRouteInfo, RegisterRequest, TransferTaskInfo,
 };
 
 static INSTANCE: OnceLock<Mutex<Option<Arc<Core>>>> = OnceLock::new();
@@ -108,6 +108,17 @@ pub async fn send_file(
         .await
 }
 
+/// 群发文件到同组全部设备（群发任务保留 ttl_hours 小时后由服务端清理）。
+pub async fn send_broadcast_file(
+    local_path: String,
+    ttl_hours: u32,
+    cleanup_source: bool,
+) -> Result<TransferTaskInfo, CoreError> {
+    instance()?
+        .send_broadcast_file(&local_path, ttl_hours, cleanup_source)
+        .await
+}
+
 /// 接收文件到指定目录（含磁盘预检、断点续传与 SHA-256 校验）。
 pub async fn accept_file(task_id: String, save_dir: String) -> Result<TransferTaskInfo, CoreError> {
     instance()?.accept_file(&task_id, &save_dir).await
@@ -132,6 +143,82 @@ pub async fn sync_incoming_transfers() -> Result<Vec<TransferTaskInfo>, CoreErro
 
 pub async fn list_transfers() -> Result<Vec<TransferTaskInfo>, CoreError> {
     instance()?.list_transfers()
+}
+
+// ---------- P4 聊天 ----------
+
+pub async fn sync_chat_messages() -> Result<u32, CoreError> {
+    instance()?.sync_chat_messages().await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_message(
+    conversation_id: String,
+    to_device_id: String,
+    kind: String,
+    content: String,
+    url: Option<String>,
+    title: Option<String>,
+    open_action: bool,
+) -> Result<ChatMessageInfo, CoreError> {
+    instance()?
+        .send_chat_message(
+            &conversation_id,
+            &to_device_id,
+            &kind,
+            &content,
+            url.as_deref(),
+            title.as_deref(),
+            open_action,
+        )
+        .await
+}
+
+pub async fn send_chat_attachment(
+    conversation_id: String,
+    to_device_id: String,
+    local_path: String,
+    ttl_hours: Option<u32>,
+    cleanup_source: bool,
+) -> Result<TransferTaskInfo, CoreError> {
+    let core = instance()?;
+    core.send_chat_attachment(
+        &conversation_id,
+        &to_device_id,
+        &local_path,
+        ttl_hours,
+        cleanup_source,
+    )
+    .await
+}
+
+pub async fn download_chat_attachment(
+    msg_id: String,
+    save_dir: String,
+) -> Result<ChatMessageInfo, CoreError> {
+    let core = instance()?;
+    core.download_chat_attachment(&msg_id, &save_dir).await
+}
+
+pub async fn list_chat_conversations() -> Result<Vec<ChatConversationInfo>, CoreError> {
+    let core = instance()?;
+    core.list_chat_conversations().await
+}
+
+pub fn list_chat_messages(
+    conversation_id: String,
+    limit: u32,
+    before_seq: u64,
+) -> Result<Vec<ChatMessageInfo>, CoreError> {
+    instance()?.list_chat_messages(&conversation_id, limit, before_seq)
+}
+
+pub fn mark_conversation_read(conversation_id: String) -> Result<(), CoreError> {
+    instance()?.mark_conversation_read(&conversation_id)
+}
+
+pub fn mark_message_auto_opened(msg_id: String) -> Result<(), CoreError> {
+    instance()?.mark_message_auto_opened(&msg_id)
 }
 
 /// `subscribe_events` 由 Dart 同步调用，调用线程不在 Tokio runtime 内；
@@ -274,6 +361,36 @@ fn event_json(event: &CoreEvent) -> String {
             "kind": "transfer_state_changed",
             "task_id": task_id,
             "status": status,
+            "local_path": local_path,
+            "error_message": error_message,
+        }),
+        CoreEvent::ChatMessageReceived {
+            message,
+            is_realtime,
+        } => serde_json::json!({
+            "kind": "chat_message_received",
+            "message": message,
+            "is_realtime": is_realtime,
+        }),
+        CoreEvent::ChatAttachmentProgress {
+            msg_id,
+            done_bytes,
+            total_bytes,
+        } => serde_json::json!({
+            "kind": "chat_attachment_progress",
+            "msg_id": msg_id,
+            "done_bytes": done_bytes,
+            "total_bytes": total_bytes,
+        }),
+        CoreEvent::ChatAttachmentStateChanged {
+            msg_id,
+            download_status,
+            local_path,
+            error_message,
+        } => serde_json::json!({
+            "kind": "chat_attachment_state_changed",
+            "msg_id": msg_id,
+            "download_status": download_status,
             "local_path": local_path,
             "error_message": error_message,
         }),

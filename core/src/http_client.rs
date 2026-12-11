@@ -193,21 +193,72 @@ impl ApiClient {
         file_name: &str,
         file_size: u64,
         file_sha256: &str,
+        ttl_hours: Option<u32>,
     ) -> Result<InitUploadResponse, CoreError> {
+        let mut body = json!({
+            "to_device_id": to_device_id,
+            "file_name": file_name,
+            "file_size": file_size,
+            "file_sha256": file_sha256,
+        });
+        if let Some(hours) = ttl_hours {
+            body["ttl_hours"] = json!(hours);
+        }
         let data = self
-            .signed(
-                reqwest::Method::POST,
-                "/api/v1/cos/upload/init",
-                Some(json!({
-                    "to_device_id": to_device_id,
-                    "file_name": file_name,
-                    "file_size": file_size,
-                    "file_sha256": file_sha256,
-                })),
-            )
+            .signed(reqwest::Method::POST, "/api/v1/cos/upload/init", Some(body))
             .await?;
         serde_json::from_value(data)
             .map_err(|e| CoreError::Protocol(format!("init 响应格式错误：{e}")))
+    }
+
+    /// 发送聊天消息（P2 服务端 messages）。
+    ///
+    /// `msg_id` 由 Core 生成，便于本地先落“发送中”记录并用同名重试。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_message(
+        &self,
+        msg_id: &str,
+        conversation_id: &str,
+        to_device_id: &str,
+        kind: &str,
+        content: &str,
+        url: Option<&str>,
+        title: Option<&str>,
+        open_action: bool,
+        task_id: Option<&str>,
+        meta: Option<Value>,
+    ) -> Result<Value, CoreError> {
+        let mut body = json!({
+            "msg_id": msg_id,
+            "conversation_id": conversation_id,
+            "to_device_id": to_device_id,
+            "kind": kind,
+            "content": content,
+            "open_action": open_action,
+        });
+        if let Some(value) = url {
+            body["url"] = json!(value);
+        }
+        if let Some(value) = task_id {
+            body["task_id"] = json!(value);
+        }
+        if let Some(value) = title {
+            body["title"] = json!(value);
+        }
+        if let Some(value) = meta {
+            body["meta"] = value;
+        }
+        self.signed(reqwest::Method::POST, "/api/v1/messages", Some(body))
+            .await
+    }
+
+    /// 增量拉取可见消息（群聊 + 私聊），按 seq 升序。
+    pub async fn list_messages(&self, after_seq: u64, limit: u32) -> Result<Value, CoreError> {
+        let path = format!(
+            "/api/v1/messages?after_seq={after_seq}&limit={}",
+            limit.clamp(1, 500)
+        );
+        self.signed(reqwest::Method::GET, &path, None).await
     }
 
     pub async fn transfer_parts(

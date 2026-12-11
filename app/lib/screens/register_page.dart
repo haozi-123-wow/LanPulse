@@ -81,7 +81,8 @@ class _RegisterPageState extends State<RegisterPage> {
                   controller: _server,
                   decoration: const InputDecoration(
                     labelText: '服务端地址',
-                    hintText: 'https://lanpulse.example.com 或 http://192.168.1.10:8787',
+                    hintText:
+                        'https://lanpulse.example.com 或 http://192.168.1.10:8787',
                     prefixIcon: Icon(Icons.dns_outlined),
                   ),
                   keyboardType: TextInputType.url,
@@ -115,8 +116,9 @@ class _RegisterPageState extends State<RegisterPage> {
                     labelText: '设备名称',
                     prefixIcon: Icon(Icons.badge_outlined),
                   ),
-                  validator: (value) =>
-                      (value == null || value.trim().isEmpty) ? '请输入设备名称' : null,
+                  validator: (value) => (value == null || value.trim().isEmpty)
+                      ? '请输入设备名称'
+                      : null,
                 ),
                 const SizedBox(height: 24),
                 FilledButton(
@@ -144,7 +146,8 @@ class _RegisterPageState extends State<RegisterPage> {
                 if (state.lastError != null)
                   Text(
                     state.lastError!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
               ],
             ),

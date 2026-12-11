@@ -66,6 +66,12 @@ class AppState extends ChangeNotifier {
   final Set<String> _notifiedStates = <String>{};
   final Set<String> _downloadStarted = <String>{};
 
+  /// 正在尝试自动接收的任务，避免 refresh 与 WSS 事件重复触发。
+  final Set<String> _autoAcceptAttempts = <String>{};
+
+  /// 已自动下载的聊天附件，避免同步与实时事件重复拉取。
+  final Set<String> _autoDownloadedAttachments = <String>{};
+
   bool get registered => identity?.isActive ?? false;
   bool get revoked => connection == 'revoked';
   bool get connected => connection == 'connected';
@@ -449,9 +455,15 @@ class AppState extends ChangeNotifier {
                 ? '已自动接收 ${task.fileName}（来自 $peerName）'
                 : '$peerName 发来 ${task.fileName}，打开 LanPulse 确认接收',
           );
-          if (autoAccept) {
+          if (autoAccept &&
+              !_downloadStarted.contains(task.taskId) &&
+              _autoAcceptAttempts.add(task.taskId)) {
             _downloadStarted.add(task.taskId);
-            acceptTransfer(task.taskId);
+            unawaited(
+              acceptTransfer(task.taskId, automatic: true).whenComplete(
+                () => _autoAcceptAttempts.remove(task.taskId),
+              ),
+            );
           }
         }
         break;
@@ -520,9 +532,13 @@ class AppState extends ChangeNotifier {
           final realtime = event['is_realtime'] as bool? ?? false;
           _upsertMessage(message);
           unawaited(refreshChatConversations());
-          if (realtime && message.fromDeviceId != identity?.deviceId) {
-            unawaited(_maybeAutoOpenLink(message));
-            if (activeConversationId != message.conversationId &&
+          if (message.fromDeviceId != identity?.deviceId) {
+            unawaited(_maybeAutoOpenLink(message, realtime: realtime));
+            if (_shouldAutoDownloadChatAttachment(message, realtime)) {
+              unawaited(downloadChatAttachmentMessage(message));
+            }
+            if (realtime &&
+                activeConversationId != message.conversationId &&
                 settings.notificationsEnabled) {
               final safeLink = LinkActions.validateSafeUrl(message.url);
               if (message.kind == 'link' && safeLink != null) {
@@ -708,6 +724,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> setAutoAcceptAll(bool enabled) async {
     await updateSettings(settings.copyWith(autoAcceptAll: enabled));
+    _scheduleAutoAccept();
   }
 
   Future<void> setAutoAcceptPeer(String deviceId, bool enabled) async {
@@ -718,6 +735,7 @@ class AppState extends ChangeNotifier {
       next.remove(deviceId);
     }
     await updateSettings(settings.copyWith(autoAcceptPeers: next));
+    _scheduleAutoAccept();
   }
 
   Future<void> setCloseToBackground(bool enabled) async {
@@ -755,10 +773,28 @@ class AppState extends ChangeNotifier {
         await CoreApi.syncIncomingTransfers();
       } catch (_) {}
       transfers = await CoreApi.listTransfers();
+      _scheduleAutoAccept();
     } catch (error) {
       lastError = '$error';
     } finally {
       notifyListeners();
+    }
+  }
+
+  /// 对已经落库但还没被自动接收的任务补一次机会。
+  ///
+  /// WSS 事件在应用被系统挂起、或订阅重建的瞬间可能丢失；只依赖
+  /// `transfer_offered` 会出现“设置里开了自动接收，却仍停在待接收”的现象。
+  void _scheduleAutoAccept() {
+    for (final task in transfers) {
+      if (!task.incoming || !task.waitingAccept) continue;
+      if (!settings.shouldAutoAccept(task.peerDeviceId)) continue;
+      if (!_autoAcceptAttempts.add(task.taskId)) continue;
+      unawaited(
+        acceptTransfer(task.taskId, automatic: true).whenComplete(
+          () => _autoAcceptAttempts.remove(task.taskId),
+        ),
+      );
     }
   }
 
@@ -915,17 +951,25 @@ class AppState extends ChangeNotifier {
     return created;
   }
 
-  Future<void> acceptTransfer(String taskId) async {
+  Future<bool> acceptTransfer(String taskId, {bool automatic = false}) async {
     try {
       final task = await CoreApi.acceptFile(
         taskId: taskId,
         saveDir: await defaultSaveDir(),
       );
       _upsertTransfer(task);
+      notifyListeners();
+      return true;
     } catch (error) {
       lastError = '$error';
+      if (automatic) _downloadStarted.remove(taskId);
+      final key = 'auto-accept-failed:$taskId';
+      if (automatic && _notifiedStates.add(key)) {
+        _notify('自动接收失败', '可稍后在传输页手动点击接收：$error');
+      }
+      notifyListeners();
+      return false;
     }
-    notifyListeners();
   }
 
   Future<void> pauseTransfer(String taskId) async {
@@ -1210,6 +1254,21 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 附件是否应因“自动接收”设置而自动下载。
+  ///
+  /// 实时消息立即处理；离线补拉的历史消息只处理最近 10 分钟的，避免一登录
+  /// 就把群里所有历史附件全部下载。
+  bool _shouldAutoDownloadChatAttachment(AppMessage message, bool realtime) {
+    if (!message.hasAttachment || message.downloaded) return false;
+    if (message.downloadStatus == 'downloading') return false;
+    if (!settings.shouldAutoAccept(message.fromDeviceId)) return false;
+    if (!realtime) {
+      final age = DateTime.now().millisecondsSinceEpoch - message.createdAt;
+      if (age > 10 * 60 * 1000) return false;
+    }
+    return _autoDownloadedAttachments.add(message.msgId);
+  }
+
   Future<void> downloadChatAttachmentMessage(AppMessage message) async {
     try {
       final dir = await defaultSaveDir();
@@ -1221,6 +1280,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       lastError = '$error';
+      _autoDownloadedAttachments.remove(message.msgId);
       notifyListeners();
     }
   }
@@ -1251,19 +1311,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _maybeAutoOpenLink(AppMessage message) async {
-    if (!settings.autoOpenLinks) return;
+  Future<void> _maybeAutoOpenLink(
+    AppMessage message, {
+    required bool realtime,
+  }) async {
+    if (!settings.autoOpenLinks &&
+        !settings.shouldAutoAccept(message.fromDeviceId)) {
+      return;
+    }
     if (message.kind != 'link' || !message.openAction || message.autoOpened) {
       return;
     }
     if (message.fromDeviceId == identity?.deviceId) return;
-    if (!settings.shouldAutoAccept(message.fromDeviceId)) return;
-    if (DateTime.now().millisecondsSinceEpoch - message.createdAt > 60000) {
-      return;
+    // 实时消息立即打开；离线补拉只补开最近 5 分钟的，避免一上线弹出一堆旧链接。
+    if (!realtime) {
+      final age = DateTime.now().millisecondsSinceEpoch - message.createdAt;
+      if (age > 5 * 60 * 1000) return;
     }
     final safe = LinkActions.validateSafeUrl(message.url);
     if (safe == null) return;
-    if (!await LinkActions.open(safe)) return;
+    if (!await LinkActions.open(safe)) {
+      if (settings.notificationsEnabled) {
+        _notify('链接需要手动打开', message.url ?? message.content);
+      }
+      return;
+    }
     try {
       await CoreApi.markMessageAutoOpened(message.msgId);
       _updateMessage(

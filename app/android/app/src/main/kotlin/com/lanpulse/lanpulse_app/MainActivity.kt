@@ -346,23 +346,38 @@ class MainActivity : FlutterActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
-        val uris: List<Uri> = when (intent.action) {
+        val uris = LinkedHashSet<Uri>()
+        when (intent.action) {
             Intent.ACTION_SEND ->
-                listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+                (intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)?.let { uris.add(it) }
             else ->
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
         }
+        // 很多相册/文件管理器只用 ClipData 传 content://，没有 EXTRA_STREAM。
+        // 只读 EXTRA_STREAM 会把这类文件误判成文本，退化成“复制路径去聊天框粘贴”。
+        intent.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index).uri?.let { uris.add(it) }
+            }
+        }
+        (intent.data as? Uri)?.let { if (it.scheme == "content" || it.scheme == "file") uris.add(it) }
         if (uris.isEmpty()) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            val merged = listOfNotNull(subject, text).joinToString("\n").trim()
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            // 浏览器/资讯应用经常是 SUBJECT=标题、TEXT=URL，也可能反过来。
+            // 不能盲目用换行拼接，否则整段变成“标题\nURL”，Dart 端无法按链接处理。
+            val candidates = listOf(text, subject).filter { it.isNotEmpty() }
+            val merged = candidates.firstOrNull {
+                Regex("https?://", RegexOption.IGNORE_CASE).containsMatchIn(it)
+            } ?: candidates.firstOrNull().orEmpty()
             if (merged.isNotEmpty()) {
                 runOnUiThread { pushText(merged) }
             }
             return
         }
+        val incoming = uris.toList()
         io.execute {
-            val paths = uris.mapNotNull { copyToInbox(it) }
+            val paths = incoming.mapNotNull { copyToInbox(it) }
             runOnUiThread { push(paths) }
         }
     }

@@ -194,7 +194,7 @@ class DeviceListPage extends StatelessWidget {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('自动接收所有文件'),
-                  subtitle: const Text('收到文件后直接下载到默认目录'),
+                  subtitle: const Text('收到的文件和聊天附件直接下载到默认目录'),
                   value: state.settings.autoAcceptAll,
                   onChanged: (value) async {
                     await state.setAutoAcceptAll(value);
@@ -314,7 +314,8 @@ class DeviceListPage extends StatelessWidget {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('自动打开接收的链接'),
-                  subtitle: const Text('仅限自动接收设备发来的实时链接（60 秒内）'),
+                  subtitle:
+                      const Text('收到单条 http/https 链接时直接打开；开启自动接收的设备也会自动打开'),
                   value: state.settings.autoOpenLinks,
                   onChanged: (value) async {
                     await state.setAutoOpenLinks(value);

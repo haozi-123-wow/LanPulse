@@ -96,7 +96,8 @@ ISCC.exe /DMyAppVersion=0.1.0 app\windows\installer\LanPulse.iss
 ### 系统右键菜单与分享集成
 - **Linux**：可在「设备」页右上角菜单一键安装/卸载右键菜单（支持 Nautilus、Dolphin、Thunar、Nemo，其中 Thunar 仅增量合并 LanPulse 动作，不覆盖原有自定义动作）。
 - **Windows**：提供经典右键注册表脚本及 Shell Extension 源码（见 `windows/`）。
-- **Android**：支持系统 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` 分享文件、链接与纯文本；设置默认发送目标后可后台直发并自动退回原应用。
+- **Android**：支持系统 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` 分享文件、链接与纯文本；同时读取 `EXTRA_STREAM`、`ClipData`（相册/文件管理器常用）与 `content://` data，避免把文件误当成文本。设置默认发送目标后可后台直发并自动退回原应用；未设置默认设备时，分享当场弹出设备选择，不再要求手动粘贴到聊天框。
+- **自动接收**：设置中开启「自动接收所有文件」或对某台设备单独开启后，收到文件、以及来自该设备的聊天附件都会自动下载；若下载启动失败会在通知中提示，传输页仍可手动重试。
 - **单实例转发**：桌面端通过 `lanpulse --send <file...>` 触发时，若主进程已在运行则通过本地 IPC（Linux Unix Socket / Windows 回环端口）将文件交给主进程处理，避免多开争抢本地数据库。
 
 ### 接收目录与文件打开

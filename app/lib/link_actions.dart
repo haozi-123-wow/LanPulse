@@ -24,6 +24,28 @@ class LinkActions {
     return uri.toString();
   }
 
+  /// 从一段分享文本中提取第一个 http/https 链接。
+  ///
+  /// 浏览器/资讯类应用经常把标题放在 `EXTRA_SUBJECT`、URL 放在 `EXTRA_TEXT`，
+  /// 或把标题和链接拼成多行；这里只取出真正的 URL，避免整段文本被当成
+  /// “无法识别”而退化成复制到剪贴板。
+  static String? extractFirstUrl(String? raw) {
+    final text = raw?.trim();
+    if (text == null || text.isEmpty) return null;
+    final match = RegExp(
+      r'''https?://[^\s<>"'\u0000-\u001F]+''',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (match == null) return null;
+    var candidate = match.group(0)!;
+    const trailing = '.,;:!?)]}>';
+    while (candidate.isNotEmpty &&
+        trailing.contains(candidate[candidate.length - 1])) {
+      candidate = candidate.substring(0, candidate.length - 1);
+    }
+    return validateSafeUrl(candidate);
+  }
+
   /// 用系统默认浏览器/协议处理器打开。返回 false 表示未打开。
   static Future<bool> open(String url) async {
     final safe = validateSafeUrl(url);

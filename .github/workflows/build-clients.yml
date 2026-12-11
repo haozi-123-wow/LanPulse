@@ -273,6 +273,34 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Preinstall Android NDK (retry)
+        shell: bash
+        run: |
+          FLUTTER_BIN="$(command -v flutter)"
+          FLUTTER_ROOT="${FLUTTER_ROOT:-$(cd "$(dirname "$FLUTTER_BIN")/.." && pwd)}"
+          NDK_VERSION="$(grep -oE 'val ndkVersion: String = "[^"]+"' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt" | head -1 | sed -E 's/.*"([^"]+)"/\1/')"
+          if [ -z "$NDK_VERSION" ]; then
+            NDK_VERSION="28.2.13676358"
+          fi
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "准备安装 Android NDK $NDK_VERSION"
+          set +o pipefail
+          for attempt in 1 2 3 4; do
+            echo "第 $attempt 次尝试下载 NDK..."
+            if yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" > /tmp/ndk-install.log 2>&1; then
+              echo "NDK 安装完成"
+              exit 0
+            fi
+            tail -20 /tmp/ndk-install.log || true
+            sleep $((attempt * 15))
+          done
+          echo "NDK 连续下载失败，通常是 dl.google.com 网络抖动，请重试 job。" >&2
+          exit 1
+
       - name: Build Rust core (Android arm64-v8a)
         working-directory: core
         run: |

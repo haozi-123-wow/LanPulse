@@ -40,7 +40,8 @@ flutter run -d linux      # 或 windows / <android-device-id>
 
 版本号规则：
 - GitHub Actions 在 tag `vX.Y.Z` 上构建时，三个平台统一使用 tag 中的 `X.Y.Z`；
-- 手动触发或本地构建时，读取 `app/pubspec.yaml` 的 `version`（去掉 `+build`）；
+- 手动触发 Actions 时，可在 `version` 输入框指定（如 `0.2.0`，留空则读 `app/pubspec.yaml`）；
+- 本地构建或手动触发留空时，读取 `app/pubspec.yaml` 的 `version`（去掉 `+build`）；
 - Linux deb 的 `Version`、Windows Setup 的 `AppVersion`、APK/桌面端的 Flutter `--build-name` 都使用该版本号。
 
 ### Linux（便携版 + `.deb` 安装包）

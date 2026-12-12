@@ -132,7 +132,7 @@ export const messageRoutes: FastifyPluginAsync = async (app) => {
     }
     const kind = body.kind;
     if (typeof kind !== 'string' || !MESSAGE_KINDS.includes(kind as MessageKind)) {
-      badRequest('kind 必须是 text|link|image|file');
+      badRequest('kind 必须是 text|link|image|file|control');
     }
     if (typeof body.content !== 'string') badRequest('content 必须是字符串');
     const content = body.content.trim();
@@ -153,6 +153,12 @@ export const messageRoutes: FastifyPluginAsync = async (app) => {
 
     const url = validateUrl(body.url);
     if (kind === 'link' && !url) badRequest('link 消息必须携带 url');
+    if (kind === 'control') {
+      // 控制消息只允许固定动作，避免把聊天通道变成任意命令通道。
+      if (content !== 'lock') badRequest('control 消息只支持 lock');
+      if (url) badRequest('control 消息不能携带 url');
+      if (openAction) badRequest('control 消息不能设置 open_action');
+    }
 
     const target = await resolveConversation(req, device, body.conversation_id, body.to_device_id);
 

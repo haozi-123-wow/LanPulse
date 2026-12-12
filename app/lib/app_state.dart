@@ -537,6 +537,7 @@ class AppState extends ChangeNotifier {
           _upsertMessage(message);
           unawaited(refreshChatConversations());
           if (message.fromDeviceId != identity?.deviceId) {
+            unawaited(_maybeHandleRemoteLock(message, realtime: realtime));
             unawaited(_maybeAutoOpenLink(message, realtime: realtime));
             if (_shouldAutoDownloadChatAttachment(message, realtime)) {
               unawaited(downloadChatAttachmentMessage(message));
@@ -1192,6 +1193,36 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 向一台桌面设备发送「锁屏」控制消息。
+  Future<bool> sendRemoteLock(String deviceId) async {
+    final matches = peers.where((item) => item.deviceId == deviceId).toList();
+    final peer = matches.isEmpty ? null : matches.first;
+    if (peer == null ||
+        !peer.online ||
+        !peer.isActive ||
+        peer.platform == 'android') {
+      lastError = '只能对在线电脑发送锁屏指令';
+      notifyListeners();
+      return false;
+    }
+    try {
+      final message = await CoreApi.sendChatMessage(
+        conversationId: dmConversationId(deviceId),
+        toDeviceId: deviceId,
+        kind: 'control',
+        content: 'lock',
+      );
+      _upsertMessage(message);
+      await refreshChatConversations();
+      notifyListeners();
+      return true;
+    } catch (error) {
+      lastError = '发送锁屏指令失败：$error';
+      notifyListeners();
+      return false;
+    }
+  }
+
   Future<AppMessage?> sendChatText(String conversationId, String text) async {
     final content = text.trim();
     if (content.isEmpty || identity == null) return null;
@@ -1318,6 +1349,46 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 手机通过聊天发来的锁屏指令：只接受实时消息，避免离线补拉时一登录
+  /// 就被旧指令锁屏；只支持固定的 lock 动作，不接受任意命令。
+  Future<void> _maybeHandleRemoteLock(
+    AppMessage message, {
+    required bool realtime,
+  }) async {
+    if (!realtime ||
+        message.kind != 'control' ||
+        message.content.trim() != 'lock') {
+      return;
+    }
+    if (!settings.allowRemoteLock) {
+      _notify('远程锁屏已忽略', '本机已关闭“允许同组设备远程锁屏”');
+      return;
+    }
+    if (!Platform.isLinux && !Platform.isWindows) return;
+    var ok = false;
+    try {
+      if (Platform.isLinux) {
+        var result = await Process.run('loginctl', <String>['lock-session']);
+        ok = result.exitCode == 0;
+        if (!ok) {
+          result = await Process.run('xdg-screensaver', <String>['lock']);
+          ok = result.exitCode == 0;
+        }
+      } else {
+        final result = await Process.run('rundll32.exe', <String>[
+          'user32.dll,LockWorkStation',
+        ]);
+        ok = result.exitCode == 0;
+      }
+    } catch (_) {
+      ok = false;
+    }
+    _notify(
+      ok ? '电脑已锁屏' : '远程锁屏失败',
+      '来自 ${_peerName(message.fromDeviceId)}',
+    );
+  }
+
   Future<void> _maybeAutoOpenLink(
     AppMessage message, {
     required bool realtime,
@@ -1357,6 +1428,10 @@ class AppState extends ChangeNotifier {
     await updateSettings(settings.copyWith(autoOpenLinks: enabled));
   }
 
+  Future<void> setAllowRemoteLock(bool enabled) async {
+    await updateSettings(settings.copyWith(allowRemoteLock: enabled));
+  }
+
   String? _peerOfConversation(String conversationId) {
     if (!conversationId.startsWith('dm:')) return null;
     String? fromMessage;
@@ -1388,6 +1463,8 @@ class AppState extends ChangeNotifier {
         return '[图片] ${message.content}';
       case 'file':
         return '[文件] ${message.content}';
+      case 'control':
+        return '[远程锁屏指令]';
       default:
         return message.content;
     }

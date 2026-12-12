@@ -1,9 +1,9 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import type { Queryable } from './types.js';
 
-export type MessageKind = 'text' | 'link' | 'image' | 'file';
+export type MessageKind = 'text' | 'link' | 'image' | 'file' | 'control';
 
-export const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'link', 'image', 'file'];
+export const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'link', 'image', 'file', 'control'];
 
 export interface MessageRow {
   seq: number;

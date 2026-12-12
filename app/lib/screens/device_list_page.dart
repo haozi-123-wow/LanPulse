@@ -138,6 +138,12 @@ class DeviceListPage extends StatelessWidget {
               title: Text(isDefault ? '取消默认发送设备' : '设为默认发送设备'),
               onTap: () => Navigator.pop(sheetContext, 'default'),
             ),
+            if (peer.online && peer.isActive && peer.platform != 'android')
+              ListTile(
+                leading: const Icon(Icons.lock_outline),
+                title: const Text('远程锁屏'),
+                onTap: () => Navigator.pop(sheetContext, 'lock'),
+              ),
             ListTile(
               leading:
                   Icon(Icons.block, color: Theme.of(context).colorScheme.error),
@@ -152,10 +158,41 @@ class DeviceListPage extends StatelessWidget {
       await state.setAutoAcceptPeer(peer.deviceId, !autoAccept);
     } else if (action == 'default') {
       await state.setDefaultSendDevice(isDefault ? null : peer.deviceId);
+    } else if (action == 'lock') {
+      if (!context.mounted) return;
+      await _confirmRemoteLock(context, peer);
     } else if (action == 'revoke') {
       if (!context.mounted) return;
       await _confirmRevoke(context, peer);
     }
+  }
+
+  Future<void> _confirmRemoteLock(BuildContext context, AppPeer peer) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('远程锁屏'),
+        content: Text('确定让 ${peer.name} 立即锁屏吗？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('锁屏'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final sent = await state.sendRemoteLock(peer.deviceId);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(sent ? '锁屏指令已发送' : (state.lastError ?? '发送失败')),
+      ),
+    );
   }
 
   Future<void> _openSettings(BuildContext context) async {

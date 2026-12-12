@@ -150,13 +150,67 @@ class _ChatPageState extends State<ChatPage> {
     await widget.state.sendChatText(widget.conversationId, text);
   }
 
+  Future<void> _confirmLock(AppPeer peer) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('远程锁屏'),
+        content: Text('确定让 ${peer.name} 立即锁屏吗？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('锁屏'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final sent = await widget.state.sendRemoteLock(peer.deviceId);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          sent ? '锁屏指令已发送' : (widget.state.lastError ?? '发送失败'),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
     final messages = state.messagesFor(widget.conversationId);
+    final selfId = state.identity?.deviceId;
+    String? peerId;
+    if (!_isGroup) {
+      for (final id in widget.conversationId.substring(3).split(':')) {
+        if (id != selfId) {
+          peerId = id;
+          break;
+        }
+      }
+    }
+    final matches = peerId == null
+        ? const <AppPeer>[]
+        : state.peers.where((peer) => peer.deviceId == peerId).toList();
+    final desktopPeer = matches.isEmpty || matches.first.platform == 'android'
+        ? null
+        : matches.first;
     _lastCount = messages.length;
     return Scaffold(
       appBar: AppBar(
+        actions: <Widget>[
+          if (desktopPeer != null && desktopPeer.online && desktopPeer.isActive)
+            IconButton(
+              tooltip: '远程锁屏',
+              onPressed: () => _confirmLock(desktopPeer),
+              icon: const Icon(Icons.lock_outline),
+            ),
+        ],
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -317,6 +371,15 @@ class _MessageBubble extends StatelessWidget {
       case 'image':
       case 'file':
         return _attachmentCard(context, progress);
+      case 'control':
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(Icons.lock_outline, size: 16),
+            const SizedBox(width: 6),
+            Text(message.content == 'lock' ? '远程锁屏指令' : '控制指令'),
+          ],
+        );
       default:
         return SelectableText(message.content);
     }

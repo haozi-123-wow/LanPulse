@@ -14,6 +14,7 @@ class AppSettings {
     this.saveDirectory,
     this.autoStart = false,
     this.autoOpenLinks = true,
+    this.allowRemoteLock = true,
   });
 
   /// 右键/分享发送时默认选中的设备；`__group__` 表示全设备群（P3 启用）。
@@ -47,6 +48,9 @@ class AppSettings {
   /// 收到“自动接收设备”的实时链接时，直接用默认浏览器打开。
   final bool autoOpenLinks;
 
+  /// 允许同组其他设备通过聊天指令锁屏本机（仅桌面端执行）。
+  final bool allowRemoteLock;
+
   bool shouldAutoAccept(String deviceId) =>
       autoAcceptAll || autoAcceptPeers.contains(deviceId);
 
@@ -63,6 +67,7 @@ class AppSettings {
     bool clearSaveDirectory = false,
     bool? autoStart,
     bool? autoOpenLinks,
+    bool? allowRemoteLock,
   }) {
     return AppSettings(
       defaultSendDeviceId: clearDefaultSendDevice
@@ -80,6 +85,7 @@ class AppSettings {
           clearSaveDirectory ? null : (saveDirectory ?? this.saveDirectory),
       autoStart: autoStart ?? this.autoStart,
       autoOpenLinks: autoOpenLinks ?? this.autoOpenLinks,
+      allowRemoteLock: allowRemoteLock ?? this.allowRemoteLock,
     );
   }
 
@@ -100,6 +106,7 @@ class AppSettings {
       saveDirectory: json['saveDirectory'] as String?,
       autoStart: json['autoStart'] as bool? ?? false,
       autoOpenLinks: json['autoOpenLinks'] as bool? ?? true,
+      allowRemoteLock: json['allowRemoteLock'] as bool? ?? true,
     );
   }
 
@@ -114,6 +121,7 @@ class AppSettings {
         'saveDirectory': saveDirectory,
         'autoStart': autoStart,
         'autoOpenLinks': autoOpenLinks,
+        'allowRemoteLock': allowRemoteLock,
       };
 }
 

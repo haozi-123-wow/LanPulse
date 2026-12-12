@@ -1013,8 +1013,11 @@ impl Core {
         if content.trim().is_empty() {
             return Err(CoreError::InvalidArgument("消息内容不能为空".into()));
         }
-        if !matches!(kind, "text" | "link" | "image" | "file") {
+        if !matches!(kind, "text" | "link" | "image" | "file" | "control") {
             return Err(CoreError::InvalidArgument("不支持的消息类型".into()));
+        }
+        if kind == "control" && content != "lock" {
+            return Err(CoreError::InvalidArgument("control 消息只支持 lock".into()));
         }
         let identity = self.identity.read().await.clone();
         let msg_id = uuid::Uuid::new_v4().to_string();

@@ -120,6 +120,8 @@ Future<void> main(List<String> args) async {
 Future<void> _setupMainWindow(AppState state) async {
   await windowManager.ensureInitialized();
   await windowManager.setPreventClose(true);
+  // 默认 1000x700 已能放下设备页和聊天双栏；再窄于 760 会让设置/聊天控件重叠。
+  await windowManager.setMinimumSize(const Size(760, 540));
   windowManager.addListener(_MainWindowListener(state));
 }
 

@@ -159,216 +159,245 @@ class DeviceListPage extends StatelessWidget {
   }
 
   Future<void> _openSettings(BuildContext context) async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('传输设置'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('系统通知'),
-                  subtitle: const Text('发送、接收、对方同意接收时通知'),
-                  value: state.settings.notificationsEnabled,
-                  onChanged: (value) async {
-                    await state.setNotificationsEnabled(value);
-                    setDialogState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('默认目标直接发送'),
-                  subtitle: const Text(
-                    '右键菜单与系统分享使用默认目标时不再弹确认面板；对端离线会走云端中转',
+    final scrollController = ScrollController();
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            final size = MediaQuery.sizeOf(dialogContext);
+            // 小屏/窄窗时限制弹窗高度并给内容和按钮之间留出滚动空间，
+            // 避免开关、下拉框和底部按钮互相叠在一起。
+            final maxContentHeight =
+                (size.height * 0.62).clamp(240.0, 560.0).toDouble();
+            final dialogWidth =
+                (size.width - 72).clamp(320.0, 420.0).toDouble();
+            return AlertDialog(
+              title: const Text('传输设置'),
+              content: SizedBox(
+                width: dialogWidth,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxContentHeight),
+                  child: Scrollbar(
+                    controller: scrollController,
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                      controller: scrollController,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('系统通知'),
+                            subtitle: const Text('发送、接收、对方同意接收时通知'),
+                            value: state.settings.notificationsEnabled,
+                            onChanged: (value) async {
+                              await state.setNotificationsEnabled(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('默认目标直接发送'),
+                            subtitle: const Text(
+                              '右键菜单与系统分享使用默认目标时不再弹确认面板；对端离线会走云端中转',
+                            ),
+                            value: state.settings.quickSendToDefaultDirectly,
+                            onChanged: (value) async {
+                              await state.setQuickSendToDefaultDirectly(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('自动接收所有文件'),
+                            subtitle: const Text('收到的文件和聊天附件直接下载到默认目录'),
+                            value: state.settings.autoAcceptAll,
+                            onChanged: (value) async {
+                              await state.setAutoAcceptAll(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('开机自启'),
+                            subtitle: Text(
+                              Platform.isAndroid
+                                  ? '系统允许时开机后台启动；部分厂商需在系统自启动管理中放行'
+                                  : '登录系统后自动在后台运行，不弹出窗口',
+                            ),
+                            value: state.settings.autoStart,
+                            onChanged: (value) async {
+                              await state.setAutoStart(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          if (Platform.isLinux || Platform.isWindows)
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('关闭窗口后驻留后台'),
+                              subtitle: const Text('关闭主窗口时继续接收文件；再次启动会唤醒窗口'),
+                              value: state.settings.closeToBackground,
+                              onChanged: (value) async {
+                                await state.setCloseToBackground(value);
+                                setDialogState(() {});
+                              },
+                            ),
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.download_outlined),
+                            title: const Text('接收文件保存位置'),
+                            subtitle: Text(
+                              state.settings.saveDirectory ??
+                                  (Platform.isAndroid
+                                      ? '系统下载目录'
+                                      : '系统下载目录（默认）'),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                TextButton(
+                                  onPressed: () async {
+                                    final picked =
+                                        await state.pickSaveDirectory();
+                                    if (picked != null) setDialogState(() {});
+                                  },
+                                  child: const Text('选择'),
+                                ),
+                                IconButton(
+                                  tooltip: '恢复默认',
+                                  onPressed: () async {
+                                    await state.resetSaveDirectory();
+                                    setDialogState(() {});
+                                  },
+                                  icon: const Icon(Icons.restart_alt, size: 20),
+                                ),
+                              ],
+                            ),
+                          ),
+                          DropdownButtonFormField<String>(
+                            value: (state.settings.defaultSendDeviceId ==
+                                            AppState.groupTarget &&
+                                        state.identity?.isActive == true) ||
+                                    state.peers.any((peer) =>
+                                        peer.deviceId ==
+                                        state.settings.defaultSendDeviceId)
+                                ? state.settings.defaultSendDeviceId
+                                : null,
+                            decoration: const InputDecoration(
+                              labelText: '默认发送目标',
+                              isDense: true,
+                            ),
+                            items: <DropdownMenuItem<String>>[
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('每次询问'),
+                              ),
+                              if (state.identity?.isActive == true)
+                                const DropdownMenuItem<String>(
+                                  value: AppState.groupTarget,
+                                  child: Text('全部设备（群发）'),
+                                ),
+                              for (final peer in state.peers)
+                                DropdownMenuItem<String>(
+                                  value: peer.deviceId,
+                                  child: Text(
+                                    peer.online
+                                        ? peer.name
+                                        : '${peer.name}（离线）',
+                                  ),
+                                ),
+                            ],
+                            onChanged: (value) async {
+                              await state.setDefaultSendDevice(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          DropdownButtonFormField<int>(
+                            value: state.settings.defaultBroadcastTtlHours,
+                            decoration: const InputDecoration(
+                              labelText: '文件保留时长默认值',
+                              helperText: '群聊发送时会逐个文件选择，可在此设置默认值',
+                              isDense: true,
+                            ),
+                            items: const <DropdownMenuItem<int>>[
+                              DropdownMenuItem(value: 24, child: Text('24 小时')),
+                              DropdownMenuItem(value: 168, child: Text('7 天')),
+                              DropdownMenuItem(value: 720, child: Text('30 天')),
+                            ],
+                            onChanged: (value) async {
+                              if (value == null) return;
+                              await state.setBroadcastTtlHours(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('自动打开接收的链接'),
+                            subtitle: const Text(
+                                '收到单条 http/https 链接时直接打开；开启自动接收的设备也会自动打开'),
+                            value: state.settings.autoOpenLinks,
+                            onChanged: (value) async {
+                              await state.setAutoOpenLinks(value);
+                              setDialogState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                  value: state.settings.quickSendToDefaultDirectly,
-                  onChanged: (value) async {
-                    await state.setQuickSendToDefaultDirectly(value);
-                    setDialogState(() {});
-                  },
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自动接收所有文件'),
-                  subtitle: const Text('收到的文件和聊天附件直接下载到默认目录'),
-                  value: state.settings.autoAcceptAll,
-                  onChanged: (value) async {
-                    await state.setAutoAcceptAll(value);
-                    setDialogState(() {});
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () async {
+                    final exported = await state.exportIdentity();
+                    if (exported == null || !dialogContext.mounted) return;
+                    final text = '设备 ID：${exported['deviceId']}\n'
+                        '服务器：${exported['serverUrl']}\n'
+                        '私钥：${exported['privateKey']}';
+                    await showDialog<void>(
+                      context: dialogContext,
+                      builder: (context) => AlertDialog(
+                        title: const Text('导出身份（请妥善保管）'),
+                        content: SelectableText(text),
+                        actions: <Widget>[
+                          TextButton(
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: text));
+                              Navigator.pop(context);
+                            },
+                            child: const Text('复制'),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('关闭'),
+                          ),
+                        ],
+                      ),
+                    );
                   },
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('开机自启'),
-                  subtitle: Text(
-                    Platform.isAndroid
-                        ? '系统允许时开机后台启动；部分厂商需在系统自启动管理中放行'
-                        : '登录系统后自动在后台运行，不弹出窗口',
-                  ),
-                  value: state.settings.autoStart,
-                  onChanged: (value) async {
-                    await state.setAutoStart(value);
-                    setDialogState(() {});
-                  },
+                  child: const Text('导出身份'),
                 ),
                 if (Platform.isLinux || Platform.isWindows)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('关闭窗口后驻留后台'),
-                    subtitle: const Text('关闭主窗口时继续接收文件；再次启动会唤醒窗口'),
-                    value: state.settings.closeToBackground,
-                    onChanged: (value) async {
-                      await state.setCloseToBackground(value);
-                      setDialogState(() {});
-                    },
+                  TextButton(
+                    onPressed: quitApplication,
+                    child: const Text('退出 LanPulse'),
                   ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.download_outlined),
-                  title: const Text('接收文件保存位置'),
-                  subtitle: Text(
-                    state.settings.saveDirectory ??
-                        (Platform.isAndroid ? '系统下载目录' : '系统下载目录（默认）'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      TextButton(
-                        onPressed: () async {
-                          final picked = await state.pickSaveDirectory();
-                          if (picked != null) setDialogState(() {});
-                        },
-                        child: const Text('选择'),
-                      ),
-                      IconButton(
-                        tooltip: '恢复默认',
-                        onPressed: () async {
-                          await state.resetSaveDirectory();
-                          setDialogState(() {});
-                        },
-                        icon: const Icon(Icons.restart_alt, size: 20),
-                      ),
-                    ],
-                  ),
-                ),
-                DropdownButtonFormField<String>(
-                  value: (state.settings.defaultSendDeviceId ==
-                                  AppState.groupTarget &&
-                              state.identity?.isActive == true) ||
-                          state.peers.any((peer) =>
-                              peer.deviceId ==
-                              state.settings.defaultSendDeviceId)
-                      ? state.settings.defaultSendDeviceId
-                      : null,
-                  decoration: const InputDecoration(
-                    labelText: '默认发送目标',
-                    isDense: true,
-                  ),
-                  items: <DropdownMenuItem<String>>[
-                    const DropdownMenuItem<String>(
-                      value: null,
-                      child: Text('每次询问'),
-                    ),
-                    if (state.identity?.isActive == true)
-                      const DropdownMenuItem<String>(
-                        value: AppState.groupTarget,
-                        child: Text('全部设备（群发）'),
-                      ),
-                    for (final peer in state.peers)
-                      DropdownMenuItem<String>(
-                        value: peer.deviceId,
-                        child: Text(
-                          peer.online ? peer.name : '${peer.name}（离线）',
-                        ),
-                      ),
-                  ],
-                  onChanged: (value) async {
-                    await state.setDefaultSendDevice(value);
-                    setDialogState(() {});
-                  },
-                ),
-                DropdownButtonFormField<int>(
-                  value: state.settings.defaultBroadcastTtlHours,
-                  decoration: const InputDecoration(
-                    labelText: '文件保留时长默认值',
-                    helperText: '群聊发送时会逐个文件选择，可在此设置默认值',
-                    isDense: true,
-                  ),
-                  items: const <DropdownMenuItem<int>>[
-                    DropdownMenuItem(value: 24, child: Text('24 小时')),
-                    DropdownMenuItem(value: 168, child: Text('7 天')),
-                    DropdownMenuItem(value: 720, child: Text('30 天')),
-                  ],
-                  onChanged: (value) async {
-                    if (value == null) return;
-                    await state.setBroadcastTtlHours(value);
-                    setDialogState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自动打开接收的链接'),
-                  subtitle:
-                      const Text('收到单条 http/https 链接时直接打开；开启自动接收的设备也会自动打开'),
-                  value: state.settings.autoOpenLinks,
-                  onChanged: (value) async {
-                    await state.setAutoOpenLinks(value);
-                    setDialogState(() {});
-                  },
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('关闭'),
                 ),
               ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () async {
-                final exported = await state.exportIdentity();
-                if (exported == null || !dialogContext.mounted) return;
-                final text = '设备 ID：${exported['deviceId']}\n'
-                    '服务器：${exported['serverUrl']}\n'
-                    '私钥：${exported['privateKey']}';
-                await showDialog<void>(
-                  context: dialogContext,
-                  builder: (context) => AlertDialog(
-                    title: const Text('导出身份（请妥善保管）'),
-                    content: SelectableText(text),
-                    actions: <Widget>[
-                      TextButton(
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: text));
-                          Navigator.pop(context);
-                        },
-                        child: const Text('复制'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('关闭'),
-                      ),
-                    ],
-                  ),
-                );
-              },
-              child: const Text('导出身份'),
-            ),
-            if (Platform.isLinux || Platform.isWindows)
-              TextButton(
-                onPressed: quitApplication,
-                child: const Text('退出 LanPulse'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('关闭'),
-            ),
-          ],
+            );
+          },
         ),
-      ),
-    );
+      );
+    } finally {
+      scrollController.dispose();
+    }
   }
 
   String _peerSubtitle(AppPeer peer) {

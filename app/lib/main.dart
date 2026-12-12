@@ -66,11 +66,18 @@ Future<void> main(List<String> args) async {
   if (!Platform.isAndroid && !compact) {
     await _setupMainWindow(state);
     if (autostart) {
-      _logQuickSend('autostart: hide main window');
+      _logQuickSend('autostart: reveal main window');
       try {
-        await windowManager.hide();
+        if (Platform.isLinux) {
+          // Linux 没有托盘入口；隐藏窗口后用户会以为“没自启动”。
+          // 自启动时显示并最小化，至少保留任务栏入口；Windows 仍静默驻留。
+          await windowManager.show();
+          await windowManager.minimize();
+        } else {
+          await windowManager.hide();
+        }
       } catch (error) {
-        _logQuickSend('autostart hide failed: $error');
+        _logQuickSend('autostart window state failed: $error');
       }
     }
   }
@@ -125,8 +132,14 @@ class _MainWindowListener extends WindowListener {
   void onWindowClose() async {
     if (quittingApplication) return;
     if (state.settings.closeToBackground) {
-      _logQuickSend('window close -> hide to background');
-      await windowManager.hide();
+      if (Platform.isLinux) {
+        // Linux 没有托盘入口，closeToBackground 不能用 hide，否则窗口再也找不回来。
+        _logQuickSend('window close -> minimize (linux)');
+        await windowManager.minimize();
+      } else {
+        _logQuickSend('window close -> hide to background');
+        await windowManager.hide();
+      }
     } else {
       await quitApplication();
     }

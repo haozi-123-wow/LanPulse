@@ -99,7 +99,11 @@ class AppState extends ChangeNotifier {
       settings = await _settingsStore!.load();
       NotificationService.enabled = settings.notificationsEnabled;
       if (settings.autoStart) {
-        unawaited(AutoStartService.setEnabled(true));
+        try {
+          await AutoStartService.setEnabled(true);
+        } catch (error) {
+          lastError = '恢复开机自启失败：$error';
+        }
       }
       await NotificationService.requestPermission();
       final stored = await _store.read();
@@ -752,13 +756,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setAutoStart(bool enabled) async {
-    await updateSettings(settings.copyWith(autoStart: enabled));
     try {
+      // 先落地自启动文件/注册表，成功后再持久化开关；失败时开关保持原值，
+      // 避免“界面显示已开启、系统里其实没写进去”。
       await AutoStartService.setEnabled(enabled);
     } catch (error) {
       lastError = '设置开机自启失败：$error';
       notifyListeners();
+      return;
     }
+    await updateSettings(settings.copyWith(autoStart: enabled));
   }
 
   Future<void> setNotificationsEnabled(bool enabled) async {

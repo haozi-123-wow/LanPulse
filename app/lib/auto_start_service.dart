@@ -32,14 +32,35 @@ class AutoStartService {
     }
     await dir.create(recursive: true);
     final exe = Platform.resolvedExecutable.replaceAll('"', r'\"');
-    await file.writeAsString('''[Desktop Entry]
+    final content = '''[Desktop Entry]
 Type=Application
 Name=LanPulse
 Comment=局域网文件互传
 Exec="$exe" --autostart
 Terminal=false
 X-GNOME-Autostart-enabled=true
-''', flush: true);
+''';
+    // 不要每次启动都原地覆写：writeAsString 会先截断文件，若进程在写入前
+    // 被安全存储/桌面环境卡住，就会留下 0 字节的 autostart 文件，下次登录
+    // 直接被 GNOME 跳过。内容已一致时不动，变更时写临时文件再原子 rename。
+    if (await file.exists() && await file.readAsString() == content) {
+      return;
+    }
+    // 临时文件名带进程号，避免两个实例同时写同一个临时文件互相截断。
+    final temp = File('${file.path}.$pid.tmp');
+    try {
+      await temp.writeAsString(content, flush: true);
+      await temp.rename(file.path);
+    } finally {
+      if (await temp.exists()) {
+        try {
+          await temp.delete();
+        } catch (_) {}
+      }
+    }
+    if (!await file.exists() || await file.readAsString() != content) {
+      throw StateError('写入自启动文件失败：${file.path}');
+    }
   }
 
   static Future<void> _setWindows(bool enabled) async {
